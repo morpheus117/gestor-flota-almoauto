@@ -49,3 +49,20 @@ test('Una reserva posterior, aunque libre, no equivale a disponible sin más', (
   assert.equal(bookingDisplayState(b, [b], now), 'reservada');
   assert.equal(vehicleState('f3', [b], now).status, 'disponible');
 });
+
+test('Histórico: opción Todas y filtro independiente por matrícula', async () => {
+  const { vehicleChoices } = await import('../logic.mjs');
+  const vehicles = [
+    { id: 'z', plate: '8765-ZZZ', active: true },
+    { id: 'a', plate: '1111-AAA', active: true },
+    { id: 'x', plate: '5555-XXX', active: false },
+  ];
+  const history = vehicleChoices(vehicles, {all:true});
+  assert.deepEqual(history.map(x => x.label), [
+    'Todas las furgonetas', '1111-AAA', '5555-XXX', '8765-ZZZ',
+  ]);
+  assert.deepEqual(history.map(x => x.value), ['', 'a', 'x', 'z']);
+  // Una furgoneta desactivada conserva el acceso a su historial.
+  assert.equal(vehicleChoices(vehicles, {activeOnly:true}).length, 3);
+  assert.equal(vehicleChoices(vehicles, {activeOnly:true})[0].label,'Selecciona una furgoneta');
+});
