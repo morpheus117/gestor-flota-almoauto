@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b2850" />
   <meta name="description" content="Control interno de reservas y devoluciones de furgonetas." />
   <title>Gestor de Flota · Almoauto</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=2" />
 </head>
 <body>
   <header class="topbar">
@@ -92,16 +92,47 @@
 
       <section class="section-block" aria-labelledby="bookingsTitle">
         <div class="section-head"><div><h2 id="bookingsTitle">Reservas confirmadas</h2><p class="muted">Reservas futuras, usos en curso y turnos bloqueados por devoluciones pendientes.</p></div></div>
-        <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Furgoneta</th><th>Vendedor</th><th>Inicio</th><th>Fin previsto</th><th>Estado</th><th>Acción</th></tr></thead><tbody id="activeRows"></tbody></table></div></div>
+        <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Furgoneta</th><th>Vendedor</th><th>Inicio</th><th>Fin previsto</th><th>Estado / entrega</th><th>Acción</th></tr></thead><tbody id="activeRows"></tbody></table></div></div>
       </section>
 
       <section class="section-block" aria-labelledby="historyTitle">
-        <div class="section-head"><div><h2 id="historyTitle">Historial reciente</h2><p class="muted">Últimas 80 devoluciones y cancelaciones, sin eliminar registros.</p></div></div>
-        <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Furgoneta</th><th>Vendedor</th><th>Inicio previsto</th><th>Fin previsto</th><th>Resultado</th><th>Fecha efectiva</th></tr></thead><tbody id="historyRows"></tbody></table></div></div>
+        <div class="section-head">
+          <div><h2 id="historyTitle">Histórico completo y trazabilidad</h2>
+          <p class="muted">Conserva todas las reservas, cancelaciones y devoluciones. Los registros anteriores a esta versión no acreditan una entrega física verificada.</p></div>
+          <button id="exportHistoryBtn" class="button secondary" type="button">↓ Exportar CSV filtrado</button>
+        </div>
+        <div class="panel history-controls">
+          <div class="history-filters">
+            <div><label for="historyVehicle">Furgoneta</label><select id="historyVehicle"><option value="">Todas las furgonetas</option></select></div>
+            <div><label for="historySeller">Nombre del vendedor</label><input id="historySeller" type="search" placeholder="Buscar por nombre" autocomplete="off"></div>
+            <div><label for="historyFrom">Desde (inicio previsto)</label><input id="historyFrom" type="date"></div>
+            <div><label for="historyTo">Hasta (inicio previsto)</label><input id="historyTo" type="date"></div>
+            <div class="history-filter-actions"><button id="historySearchBtn" class="button primary" type="button">Buscar</button><button id="historyClearBtn" class="button secondary" type="button">Limpiar</button></div>
+          </div>
+          <p class="fineprint">Los filtros de fecha se refieren al inicio previsto. Para investigar un instante concreto, utiliza «¿Quién tenía el vehículo?».</p>
+        </div>
+        <div class="table-card"><div class="table-scroll"><table><thead>
+          <tr><th>Vehículo</th><th>Vendedor</th><th>Inicio previsto</th><th>Entrega registrada</th><th>Fin previsto</th><th>Devolución real</th><th>Estado / observaciones</th></tr>
+          </thead><tbody id="historyRows"></tbody></table></div></div>
+        <div class="history-paging"><span id="historyCount" class="muted"></span><button class="button secondary" id="historyPrevBtn" type="button">← Anterior</button><button class="button secondary" id="historyNextBtn" type="button">Siguiente →</button></div>
+      </section>
+
+      <section class="section-block" aria-labelledby="lookupTitle">
+        <div class="section-head"><div><h2 id="lookupTitle">¿Quién tenía la furgoneta?</h2>
+          <p class="muted">Consulta un momento concreto para investigar una incidencia.</p></div></div>
+        <div class="panel">
+          <div class="lookup-fields">
+            <div><label for="lookupVehicle">Furgoneta</label><select id="lookupVehicle"><option value="">Selecciona un vehículo</option></select></div>
+            <div><label for="lookupAt">Fecha y hora de la incidencia (Madrid)</label><input id="lookupAt" type="datetime-local" step="60"></div>
+            <div><button id="lookupBtn" type="button" class="button primary">Consultar responsable</button></div>
+          </div>
+          <div id="lookupResult" class="lookup-result" role="status" aria-live="polite">Selecciona un vehículo y una fecha para consultar los registros.</div>
+          <p class="fineprint">Si no existe confirmación expresa de entrega, se indicará «uso previsto, no verificado». La aplicación identifica al vendedor registrado, pero no prueba quién conducía físicamente.</p>
+        </div>
       </section>
     </div>
   </main>
   <footer class="wrap footer">Gestor de Flota Almoauto · Herramienta interna, no oficial de Ford Motor Company.</footer>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>
