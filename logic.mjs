@@ -70,3 +70,17 @@ export function formatMadrid(instant) {
     hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(new Date(instant));
 }
+
+/**
+ * Opciones del selector de vehículos, con una opción explícita para toda la flota.
+ * No usa el estado temporal de las reservas: los vehículos siguen siendo
+ * consultables en el histórico incluso si se desactivan en el futuro.
+ */
+export function vehicleChoices(vehicles, { all = false, activeOnly = false } = {}) {
+  const first = { value: '', label: all ? 'Todas las furgonetas' : 'Selecciona una furgoneta' };
+  const entries = [...vehicles]
+    .filter(v => !activeOnly || v.active)
+    .sort((a, b) => String(a.plate).localeCompare(String(b.plate), 'es'))
+    .map(v => ({ value: v.id, label: String(v.plate) }));
+  return [first, ...entries];
+}
