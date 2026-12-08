@@ -1,0 +1,21 @@
+name: Validar aplicación
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validar sintaxis JavaScript
+        run: |
+          node --check app.js
+          node --check logic.mjs
+      - name: Probar horarios y solapamientos
+        run: node --test tests/logic.test.mjs
