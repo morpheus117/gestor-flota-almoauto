@@ -1,0 +1,11 @@
+.DS_Store
+*.log
+node_modules/
+.env
+.env.*
+!.env.example
+# No subir archivos privados de matrículas reales
+vehicles.json
+vehicles.local.json
+mis-furgonetas*.json
+furgonetas-reales*.json
