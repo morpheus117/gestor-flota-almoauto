@@ -272,3 +272,51 @@ GitHub Actions ejecuta `node --check app.js`, `node --check logic.mjs` y las pru
 con `node --test tests/logic.test.mjs` cada vez que se publica un cambio. Es una
 comprobación de sintaxis y lógica; hay que verificar la interfaz manualmente con una
 cuenta administrativa antes del uso de producción.
+
+
+## Actualización v3: filtro de matrículas, miniaturas y marca Ford (08/12/2026)
+
+- En **Histórico completo**, el selector muestra como opción inicial **Todas las furgonetas**,
+  seguida de las **matrículas individuales ordenadas**. Al elegir una, se refresca
+  el historial automáticamente (sin necesidad de pulsar «Buscar»).
+  La opción Todas elimina únicamente ese filtro, conservando el resto de criterios.
+  El refresco de reloj ya no reconstruye el selector, así que no interrumpe la selección.
+  Los vehículos inactivos también aparecen para consultar usos antiguos.
+- Las tarjetas de **Estado de la flota** incorporan una miniatura ilustrativa de cada
+  modelo, junto a matrícula y modelo. Se usan URLs estáticas de los archivos
+  originales de Wikimedia Commons, con atribución visible y enlace al archivo
+  y su licencia **CC BY-SA 4.0**. No son las unidades reales del concesionario.
+  El diseño utiliza `object-fit: cover` (recorte de visualización).
+  Si una imagen no carga, aparece el icono de furgoneta en su lugar.
+- Para evitar parpadeos y peticiones repetidas, las imágenes no se vuelven a renderizar
+  en cada actualización del reloj, salvo cuando cambia el contenido de la flota.
+
+### Uso del logotipo Ford: se requiere aprobación expresa
+
+El repositorio contiene preparada la imagen ovalada clásica
+[Ford logo flat.svg](https://commons.wikimedia.org/wiki/File:Ford_logo_flat.svg).
+Wikimedia Commons la identifica como **dominio público a efectos de copyright**
+por tratarse de un logotipo de formas/texto simples, pero también avisa que
+está sujeta a **derechos marcarios**. Ford indica que la reproducción de sus
+marcas requiere permiso, incluso si la aplicación es interna.
+Ver [Ford Global Brand Licensing](https://www.fordbrandlicensing.com/Apply).
+
+Por ello, la aplicación mantiene el identificador de Almoauto
+hasta que la dirección del concesionario o su responsable de marca confirme
+que la autorización/convenio oficial de concesionario **cubre este uso concreto**.
+Cuando exista esa confirmación, edita `config.js`:
+
+```js
+export const FORD_LOGO_APPROVED = true;
+```
+
+Al activar el valor, la cabecera mostrará el logotipo. La mera disponibilidad
+del archivo en Commons **no** constituye una autorización de Ford.
+Si el permiso exige usar un recurso gráfico concreto proporcionado por la marca,
+sustituye la URL del SVG en `index.html` por el recurso oficial aprobado.
+La web publicada es pública aunque esté protegida la base de datos con acceso.
+
+### Verificación
+
+GitHub Actions ejecuta los tests de la lógica y la generación de opciones del
+selector `vehicleChoices`; comprueba también la sintaxis de JavaScript.
