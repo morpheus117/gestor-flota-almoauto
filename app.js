@@ -1,8 +1,8 @@
 // Interfaz. Las operaciones que modifican datos pasan por funciones SQL (RPC),
 // no por INSERT/UPDATE directos desde el navegador.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
-import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
-import { madridLocal, madridToISOString, formatMadrid, conflictWithConfirmed, vehicleState, bookingDisplayState } from './logic.mjs';
+import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, FORD_LOGO_APPROVED } from './config.js';
+import { madridLocal, madridToISOString, formatMadrid, conflictWithConfirmed, vehicleState, bookingDisplayState, vehicleChoices } from './logic.mjs';
 
 const $ = id => document.getElementById(id);
 let db = null;
@@ -15,6 +15,7 @@ let historyTotal = 0;
 const HISTORY_PAGE_SIZE = 50;
 let refreshTimer = null;
 let loading = false;
+let fleetMarkupCache = null;
 
 function escapeHtml(text) {
   return String(text ?? '').replace(/[&<>"']/g, ch => ({
@@ -45,33 +46,56 @@ function setLoggedIn(logged) {
   $('userLabel').hidden = !logged;
   $('userLabel').textContent = logged ? (me?.display_name || '') : '';
 }
-// Fotografías ilustrativas de modelos Ford, procedentes de Wikimedia Commons.
-// No son necesariamente las unidades ni el año de matriculación del concesionario.
-// Créditos enlazados a cada fichero y a su licencia CC BY-SA.
+// Miniaturas verificadas de Wikimedia Commons (CC BY-SA 4.0).
+// Son ejemplos de cada familia, no fotos de las seis unidades reales.
+// Se usan URL estáticas de 330 px en lugar de redirecciones a FilePath.
+// Atribución y enlace a licencia en cada tarjeta.
 const MODEL_PHOTOS = [
-  { matches: ['e-transit'], file: 'Ford E-Transit 1X7A1522.jpg', author: 'Alexander Migl' },
-  { matches: ['tourneo custom'], file: 'Ford Tourneo Custom (2023) IMG 9655.jpg', author: 'Alexander Migl' },
-  { matches: ['transit courier'], file: 'Ford Transit Courier (2nd generation) DSC 7943.jpg', author: 'Alexander Migl' },
-  { matches: ['transit connect'], file: 'Ford Transit Connect (3rd generation) IMG 3395.jpg', author: 'Alexander Migl' },
-  { matches: ['transit custom'], file: 'Ford Transit Custom (2023) 1X7A1608.jpg', author: 'Alexander Migl' },
-  { matches: ['transit'], file: '2021 Ford Transit 350.jpg', author: 'DestinationFearFan' },
+  { matches: ['e-transit'], file: 'Ford E-Transit 1X7A1522.jpg',
+    thumb: 'https://upload.wikimedia.org/wikipedia/commons/thumb/2/2e/Ford_E-Transit_1X7A1522.jpg/330px-Ford_E-Transit_1X7A1522.jpg', author: 'Alexander Migl' },
+  { matches: ['tourneo custom'], file: 'Ford Tourneo Custom (2023) IMG 9655.jpg',
+    thumb: 'https://upload.wikimedia.org/wikipedia/commons/thumb/7/7f/Ford_Tourneo_Custom_%282023%29_IMG_9655.jpg/330px-Ford_Tourneo_Custom_%282023%29_IMG_9655.jpg', author: 'Alexander Migl' },
+  { matches: ['transit courier'], file: 'Ford Transit Courier (2nd generation) DSC 7943.jpg',
+    thumb: 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/48/Ford_Transit_Courier_%282nd_generation%29_DSC_7943.jpg/330px-Ford_Transit_Courier_%282nd_generation%29_DSC_7943.jpg', author: 'Alexander Migl' },
+  { matches: ['transit connect'], file: 'Ford Transit Connect (3rd generation) IMG 3395.jpg',
+    thumb: 'https://upload.wikimedia.org/wikipedia/commons/thumb/7/7f/Ford_Transit_Connect_%283rd_generation%29_IMG_3395.jpg/330px-Ford_Transit_Connect_%283rd_generation%29_IMG_3395.jpg', author: 'Alexander Migl' },
+  { matches: ['transit custom'], file: 'Ford Transit Custom (2023) 1X7A1608.jpg',
+    thumb: 'https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/Ford_Transit_Custom_%282023%29_1X7A1608.jpg/330px-Ford_Transit_Custom_%282023%29_1X7A1608.jpg', author: 'Alexander Migl' },
+  { matches: ['transit'], file: '2021 Ford Transit 350.jpg',
+    thumb: 'https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/2021_Ford_Transit_350.jpg/330px-2021_Ford_Transit_350.jpg', author: 'DestinationFearFan' },
 ];
 function modelPhoto(model) {
   const lower = String(model).toLowerCase();
   const match = MODEL_PHOTOS.find(p => p.matches.some(key => lower.includes(key)));
-  if (!match) return '';
-  const path = encodeURIComponent(match.file).replace(/%2F/g, '/');
-  const img = 'https://commons.wikimedia.org/wiki/Special:FilePath/' + path + '?width=560';
-  const page = 'https://commons.wikimedia.org/wiki/File:' + path;
-  return `<div class="vehicle-photo">
-    <img alt="Foto ilustrativa del modelo ${escapeHtml(model)}" src="${escapeHtml(img)}"
-      loading="lazy" decoding="async" onerror="this.style.display='none'">
-    <div class="photo-credit"><a href="${escapeHtml(page)}" target="_blank" rel="noopener noreferrer"
-      title="Autor: ${escapeHtml(match.author)}; licencia Creative Commons BY-SA 4.0">
-      Foto ilustrativa · ${escapeHtml(match.author)} / CC BY-SA 4.0</a></div>
-  </div>`;
+  if (!match) return '<div class="vehicle-miniature empty-mini" aria-hidden="true">🚐</div>';
+  const filePage = 'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(match.file);
+  return `<figure class="vehicle-miniature">
+    <img alt="Miniatura ilustrativa de ${escapeHtml(model)}" src="${escapeHtml(match.thumb)}"
+      loading="lazy" decoding="async" width="116" height="82"
+      onerror="this.hidden=true;this.parentElement.classList.add('is-missing')">
+    <span class="mini-fallback" aria-hidden="true">🚐</span>
+    <figcaption class="mini-credit">
+      <a href="${escapeHtml(filePage)}" target="_blank" rel="noopener noreferrer"
+        title="Foto: ${escapeHtml(match.author)}. Licencia CC BY-SA 4.0. Miniatura ajustada al recuadro.">
+        Foto: ${escapeHtml(match.author)} · CC BY-SA 4.0</a>
+    </figcaption>
+  </figure>`;
 }
 
+// No se modifica la selección durante el refresco automático.
+// El desplegable histórico permite 'Todas' y matrículas individuales.
+function syncVehicleSelect(id, { all = false, activeOnly = false } = {}) {
+  const select = $(id);
+  const options = vehicleChoices(vehicles, { all, activeOnly });
+  const fingerprint = JSON.stringify(options);
+  if (select.dataset.optionsFingerprint === fingerprint) return;
+  const previous = select.value;
+  select.innerHTML = options.map(o =>
+    `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`
+  ).join('');
+  select.value = options.some(o => o.value === previous) ? previous : '';
+  select.dataset.optionsFingerprint = fingerprint;
+}
 function formatBadge(value, late = false) {
   if (late) return '<span class="pill retrasada">● Retrasada</span>';
   const labels = { 'disponible': 'Disponible', 'reservada': 'Reservada', 'en-uso': 'En uso', 'bloqueada': 'Bloqueada' };
@@ -171,7 +195,7 @@ function render() {
   $('demoWarning').hidden = !vehicles.some(v => v.plate.startsWith('DEMO-'));
   $('setupFleet').hidden = vehicles.length > 0;
 
-  $('fleetGrid').innerHTML = states.map(({ vehicle, state }) => {
+  const fleetMarkup = states.map(({ vehicle, state }) => {
     let nextText = 'Sin reservas pendientes';
     if (state.booking) nextText = state.status === 'en-uso'
       ? `${escapeHtml(state.booking.seller)} · Hasta ${escapeHtml(formatMadrid(state.booking.ends_at))}`
@@ -179,16 +203,20 @@ function render() {
     if (state.late) nextText = `⚠ Devolución pendiente: ${escapeHtml(state.booking.seller)}`;
     return `<article class="vehicle-card">
       <div class="vehicle-top"><div class="vehicle-symbol" aria-hidden="true">🚐</div>${formatBadge(state.status, state.late)}</div>
-      ${modelPhoto(vehicle.model)}
-      <div class="plate">${escapeHtml(vehicle.plate)}</div><div class="model">${escapeHtml(vehicle.model)}</div>
+      <div class="vehicle-summary">
+        ${modelPhoto(vehicle.model)}
+        <div class="vehicle-details"><div class="plate">${escapeHtml(vehicle.plate)}</div><div class="model">${escapeHtml(vehicle.model)}</div></div>
+      </div>
       <div class="vehicle-meta">${nextText}</div>
     </article>`;
   }).join('') || '<p class="empty">Todavía no hay vehículos.</p>';
-
-  const selected = $('vehicleId').value;
-  $('vehicleId').innerHTML = '<option value="">Selecciona un vehículo</option>'
-    + vehicles.filter(v => v.active).map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.plate)} · ${escapeHtml(v.model)}</option>`).join('');
-  if (vehicles.some(v => v.id === selected && v.active)) $('vehicleId').value = selected;
+  // El refresco de reloj ocurre cada 5 segundos: evitar descargar de nuevo
+  // las fotos o cerrar el desplegable del historial cuando solo cambia la hora.
+  if (fleetMarkup !== fleetMarkupCache) {
+    $('fleetGrid').innerHTML = fleetMarkup;
+    fleetMarkupCache = fleetMarkup;
+  }
+  syncVehicleSelect('vehicleId', {activeOnly: true});
 
   $('activeRows').innerHTML = confirmed.map(b => {
     const vehicle = vehicles.find(v => v.id === b.vehicle_id);
@@ -209,14 +237,10 @@ function render() {
       <td>${badge}${evidence}</td><td class="action-cell">${action}</td></tr>`;
   }).join('') || '<tr><td colspan="6" class="empty">No hay reservas confirmadas.</td></tr>';
 
-  // La consulta histórica se pagina por servidor, no se limita a los últimos 80.
-  for (const id of ['historyVehicle', 'lookupVehicle']) {
-    const select = $(id);
-    const chosen = select.value;
-    select.innerHTML = '<option value="">'+(id === 'lookupVehicle' ? 'Selecciona un vehículo' : 'Todas las furgonetas')+'</option>'
-      + vehicles.map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.plate)} · ${escapeHtml(v.model)}</option>`).join('');
-    if (vehicles.some(v => v.id === chosen)) select.value = chosen;
-  }
+  // Solo repoblar si cambia el inventario; preservar todas las opciones y
+  // el valor elegido por matrícula al refrescar reloj, reservas o histórico.
+  syncVehicleSelect('historyVehicle', {all: true});
+  syncVehicleSelect('lookupVehicle');
 
 }
 
@@ -432,6 +456,7 @@ $('activeRows').addEventListener('click', async e => {
 });
 
 $('historySearchBtn').addEventListener('click', () => { historyPage=0; loadHistory(); });
+$('historyVehicle').addEventListener('change', () => { historyPage=0; loadHistory(); });
 $('historyClearBtn').addEventListener('click', () => {
   $('historyVehicle').value=''; $('historySeller').value='';
   $('historyFrom').value=''; $('historyTo').value=''; historyPage=0; loadHistory();
@@ -459,12 +484,17 @@ $('logoutBtn').addEventListener('click', async () => {
   refreshTimer = null;
   me = null;
   vehicles = []; confirmed = []; history = [];
+  fleetMarkupCache = null;
   await db.auth.signOut();
   setLoggedIn(false);
   showMessage('Sesión cerrada.', 'success');
 });
 
 async function boot() {
+  // El logotipo comercial Ford solo debe mostrarse si TI/Marca del
+  // concesionario ha confirmado que su autorización de uso lo cubre.
+  $('fordOfficialLogo').hidden = !FORD_LOGO_APPROVED;
+  $('brandMarkFallback').hidden = FORD_LOGO_APPROVED;
   if (!SUPABASE_URL.startsWith('https://') || SUPABASE_URL.includes('TU-PROYECTO')
       || !SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_')
       || SUPABASE_PUBLISHABLE_KEY.includes('SUSTITUIR')) {
