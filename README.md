@@ -208,3 +208,67 @@ GitHub te pedirá iniciar sesión con un método autorizado; **no pegues nunca c
 - No hay edición de reservas confirmadas; para corregir una futura, cancélala y créala de nuevo.
 - Si una reserva comenzó automáticamente, pero la furgoneta nunca salió, la administradora debe cerrarla con **Registrar devolución** para liberar el recurso. El historial registrará el cierre, por lo que conviene documentar internamente este tipo de incidencias.
 - La aplicación depende de Internet y del estado de Supabase. Si es un proceso crítico para el concesionario, considera un proveedor de pago o despliegue bajo infraestructura corporativa.
+
+
+## Actualización v2 — fotos, devoluciones anticipadas e histórico íntegro
+
+**Ya aplicada en el proyecto Supabase conectado**: `sql/upgrade-v2-history.sql`.
+Al crear otra base de datos desde cero, ejecuta primero `sql/schema.sql` y después `sql/upgrade-v2-history.sql`.
+Esta segunda consulta añade campos y funciones sin borrar el histórico.
+
+### Fotografías de los modelos
+
+Cada tarjeta muestra una foto ilustrativa desde Wikimedia Commons. No se afirma que la
+imagen corresponda exactamente a la unidad, versión, equipamiento o año real del concesionario.
+Los créditos aparecen sobre cada foto con enlace al fichero y su licencia CC BY-SA.
+Las fotografías se cargan de forma diferida desde Commons, así que requieren conexión a Internet.
+Es posible sustituirlas posteriormente por fotografías propias autorizadas, modificando
+`MODEL_PHOTOS` en `app.js`. No se usa un logotipo oficial de Ford.
+
+### Entrega y devolución
+
+- El estado «En uso» se muestra automáticamente cuando alcanza el inicio previsto,
+  para bloquear otra asignación; **eso no acredita por sí mismo la entrega física**.
+- La administradora puede pulsar **Confirmar entrega física** para registrar la hora
+  real en que verifica verbalmente que la furgoneta se ha entregado.
+- Cuando un vendedor confirma verbalmente la devolución, la administradora pulsa
+  **Devolución anticipada** antes del fin programado o **Registrar devolución** después.
+- Se guarda la hora real del servidor, quién cerró el uso y observaciones opcionales
+  (hasta 1.000 caracteres). La hora de fin prevista queda intacta.
+- **No se libera automáticamente** al vencer el fin previsto. Una reserva posterior
+  solo podrá empezar cuando se devuelva la anterior.
+
+### Histórico y búsqueda de incidentes
+
+- Todos los registros, sin límite de 80, permanecen en la tabla `bookings`, incluyendo
+  cancelaciones. El panel tiene filtros por furgoneta, vendedor y fechas de inicio previsto,
+  con paginación de 50 registros.
+- Se puede exportar a CSV el histórico completo respetando los filtros actuales.
+  No publiques ni envíes este archivo fuera de los canales autorizados del concesionario:
+  contiene nombres, matrículas y horas de trabajo.
+- La sección **¿Quién tenía la furgoneta?** permite seleccionar una matrícula y una
+  fecha/hora concreta en Madrid y obtener los vendedores vinculados a un uso en ese instante.
+  Señala expresamente cuándo la entrega se confirmó físicamente y cuándo se trata solo
+  de una planificación no verificada.
+- `booking_events` conserva eventos `registered`, `handed_over`, `returned`,
+  `cancelled` con fecha de evento, operador y copia del vendedor, matrícula y modelo.
+  Las operaciones desde la aplicación no pueden borrar ni modificar esos eventos;
+  existe política RLS de lectura solo para la administradora.
+- **Registros históricos anteriores a v2:** se conservan; no se inventa una fecha de
+  entrega física que nunca fue registrada. Un dato planificado no es prueba de conducción.
+
+### Seguridad y límites
+
+Este histórico identifica al **vendedor responsable registrado**, no necesariamente al
+conductor material ni la titularidad de responsabilidad legal. Para trazabilidad de una
+incidencia importante, conserva también los documentos firmados y los protocolos internos.
+Revisa con protección de datos de la empresa la base jurídica, control de acceso, plazo de
+retención, copias de seguridad y políticas de respuesta a incidentes. GitHub Pages es público,
+pero las reservas están protegidas por login/RLS de Supabase.
+
+### Comprobación automática
+
+GitHub Actions ejecuta `node --check app.js`, `node --check logic.mjs` y las pruebas
+con `node --test tests/logic.test.mjs` cada vez que se publica un cambio. Es una
+comprobación de sintaxis y lógica; hay que verificar la interfaz manualmente con una
+cuenta administrativa antes del uso de producción.
