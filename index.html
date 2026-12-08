@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b2850" />
+  <meta name="description" content="Control interno de reservas y devoluciones de furgonetas." />
+  <title>Gestor de Flota · Almoauto</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <div class="brand-mark" aria-hidden="true">A</div>
+      <div class="brand-copy"><strong>Almoauto</strong><span>Control de flota · Ford</span></div>
+      <div class="topbar-right"><span class="internal-label">USO INTERNO</span><span id="userLabel" hidden></span><button id="logoutBtn" class="link-button" type="button" hidden>Cerrar sesión</button></div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="globalMessage" class="notice" role="alert" hidden></div>
+
+    <section id="loginSection" class="login-card" aria-labelledby="loginTitle">
+      <div class="hero-icon" aria-hidden="true">🚐</div>
+      <p class="eyebrow">ACCESO DE ADMINISTRACIÓN</p>
+      <h1 id="loginTitle">Acceder al gestor</h1>
+      <p class="muted">Introduce las credenciales de la administradora de flota.</p>
+      <form id="loginForm">
+        <label for="email">Correo electrónico</label>
+        <input id="email" name="email" type="email" autocomplete="username" required placeholder="nombre@empresa.es" />
+        <label for="password">Contraseña</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required minlength="6" />
+        <button class="button primary full" id="loginBtn" type="submit">Entrar en el gestor</button>
+      </form>
+      <p class="fineprint">Acceso exclusivo de la administradora. Los vendedores comunican las solicitudes verbalmente.</p>
+    </section>
+
+    <div id="dashboard" hidden>
+      <section class="heading-row">
+        <div><p class="eyebrow">PANEL DE OPERACIONES</p><h1>Gestión de furgonetas</h1><p class="muted">Administración centralizada · Solo la responsable registra solicitudes y devoluciones · Hora de Madrid</p></div>
+        <button id="refreshBtn" class="button secondary" type="button">↻ Actualizar</button>
+      </section>
+
+      <section id="setupFleet" class="panel init-panel" hidden aria-labelledby="initTitle">
+        <h2 id="initTitle">Importar las seis furgonetas</h2>
+        <p class="muted">Esta operación se realiza una sola vez. Edita el archivo <code>vehicles.example.json</code> con las matrículas y los modelos reales y selecciónalo aquí desde tu ordenador. No lo publiques en GitHub.</p>
+        <label for="fleetFile">Archivo JSON local de la flota</label>
+        <input id="fleetFile" type="file" accept=".json,application/json" />
+        <button id="importFleetBtn" type="button" class="button primary">Importar flota</button>
+      </section>
+
+      <div id="demoWarning" class="notice warning" hidden>⚠ Matrículas de ejemplo detectadas. Sustituye los datos DEMO antes de utilizarlo en el concesionario.</div>
+
+      <section class="stats" aria-label="Resumen de la flota">
+        <div class="stat"><span class="stat-label">Vehículos totales</span><strong id="totalStat">—</strong></div>
+        <div class="stat"><span class="stat-label">Disponibles</span><strong id="availableStat">—</strong></div>
+        <div class="stat"><span class="stat-label">Reservados</span><strong id="reservedStat">—</strong></div>
+        <div class="stat"><span class="stat-label">En uso</span><strong id="inUseStat">—</strong></div>
+      </section>
+
+      <section aria-labelledby="fleetTitle" class="section-block">
+        <div class="section-head"><div><h2 id="fleetTitle">Estado de la flota</h2><p class="muted">Selecciona un vehículo en el formulario inferior para crear una reserva.</p></div><small id="updatedAt" class="muted"></small></div>
+        <div id="fleetGrid" class="fleet-grid" aria-live="polite"></div>
+      </section>
+
+      <section class="lower-grid">
+        <div class="panel reserve-panel">
+          <div class="panel-header"><span class="section-icon">＋</span><div><h2>Nueva reserva</h2><p class="muted">Los horarios se interpretan siempre como hora de Madrid.</p></div></div>
+          <form id="bookingForm">
+            <label for="vehicleId">Furgoneta</label>
+            <select id="vehicleId" required><option value="">Selecciona un vehículo</option></select>
+            <label for="seller">Vendedor responsable</label>
+            <input id="seller" type="text" minlength="2" maxlength="100" required autocomplete="off" placeholder="Ej.: Marta García" />
+            <label class="checkline" for="startsNow"><input id="startsNow" type="checkbox" /> Entrega inmediata (comunicada verbalmente)</label>
+            <div class="form-cols">
+              <div><label for="startsAt">Inicio previsto</label><input id="startsAt" type="datetime-local" step="60" required /></div>
+              <div><label for="endsAt">Fin previsto</label><input id="endsAt" type="datetime-local" step="60" required /></div>
+            </div>
+            <div id="formError" class="notice error" role="alert" hidden></div>
+            <button id="bookBtn" class="button primary full" type="submit">Confirmar reserva</button>
+            <p class="fineprint">El sistema comprueba automáticamente conflictos. La primera reserva registrada tiene prioridad. Una furgoneta en uso no admite nuevas reservas hasta su devolución manual.</p>
+          </form>
+        </div>
+        <div class="panel tips-panel"><h2>¿Cómo funciona?</h2>
+          <div class="tip"><span class="dot available"></span><div><strong>Disponible</strong><p>Sin reservas pendientes. Se puede seleccionar para nuevas fechas.</p></div></div>
+          <div class="tip"><span class="dot reserved"></span><div><strong>Reservada</strong><p>Existe una reserva futura. Otras franjas libres siguen permitidas.</p></div></div>
+          <div class="tip"><span class="dot using"></span><div><strong>En uso</strong><p>La hora de inicio ya ha llegado. La devolución se registra manualmente.</p></div></div>
+          <div class="tip"><span class="dot overdue"></span><div><strong>Retrasada</strong><p>Se ha superado el fin previsto sin devolución. Se bloquean nuevas reservas.</p></div></div>
+          <div class="footnote">El inicio del uso es automático al llegar la hora. Solo la administradora libera la furgoneta, mediante devolución manual. Se actualiza cada 30 segundos. Para cambios inmediatos, pulsa <strong>Actualizar</strong>.</div>
+        </div>
+      </section>
+
+      <section class="section-block" aria-labelledby="bookingsTitle">
+        <div class="section-head"><div><h2 id="bookingsTitle">Reservas confirmadas</h2><p class="muted">Reservas futuras, usos en curso y turnos bloqueados por devoluciones pendientes.</p></div></div>
+        <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Furgoneta</th><th>Vendedor</th><th>Inicio</th><th>Fin previsto</th><th>Estado</th><th>Acción</th></tr></thead><tbody id="activeRows"></tbody></table></div></div>
+      </section>
+
+      <section class="section-block" aria-labelledby="historyTitle">
+        <div class="section-head"><div><h2 id="historyTitle">Historial reciente</h2><p class="muted">Últimas 80 devoluciones y cancelaciones, sin eliminar registros.</p></div></div>
+        <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Furgoneta</th><th>Vendedor</th><th>Inicio previsto</th><th>Fin previsto</th><th>Resultado</th><th>Fecha efectiva</th></tr></thead><tbody id="historyRows"></tbody></table></div></div>
+      </section>
+    </div>
+  </main>
+  <footer class="wrap footer">Gestor de Flota Almoauto · Herramienta interna, no oficial de Ford Motor Company.</footer>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
