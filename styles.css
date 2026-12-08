@@ -117,3 +117,19 @@ td:first-child { font-weight: 750; }
 #historyRows td { max-width: 300px; white-space: normal; }
 @media (max-width: 840px) { .history-filters { grid-template-columns: repeat(2,minmax(0,1fr)); } .history-filter-actions { grid-column: span 2; } .lookup-fields { grid-template-columns: 1fr 1fr; } .lookup-fields > :last-child { grid-column: span 2; } }
 @media (max-width: 560px) { .history-filters,.lookup-fields { grid-template-columns: 1fr; } .history-filter-actions,.lookup-fields > :last-child { grid-column: auto; } .history-paging { flex-wrap: wrap; } .vehicle-photo { height: 170px; } }
+
+/* v3: miniaturas compactas en estado de la flota */
+.ford-official-logo { width: 104px; max-height: 46px; height: auto; object-fit: contain; flex-shrink: 0; }
+.vehicle-summary { display: flex; align-items: center; gap: 12px; margin-top: 12px; min-height: 104px; }
+.vehicle-details { min-width: 0; flex: 1; }
+.vehicle-details .plate { margin: 0 0 4px; font-size: 17px; overflow-wrap: anywhere; }
+.vehicle-details .model { line-height: 1.4; }
+.vehicle-miniature { margin: 0; flex: 0 0 116px; width: 116px; height: 101px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; background: #e6eff9; border-radius: 8px; overflow: hidden; }
+.vehicle-miniature img { width: 116px; height: 78px; object-fit: cover; background: #e6eff9; display: block; }
+.vehicle-miniature .mini-fallback { display: none; }
+.vehicle-miniature.is-missing .mini-fallback,
+.vehicle-miniature.empty-mini { display: flex; align-items: center; justify-content: center; font-size: 32px; }
+.mini-credit { width: 100%; background: #edf4fd; color: #355178; font-size: 8px; text-align: center; line-height: 1.15; padding: 3px 4px; min-height: 23px; }
+.mini-credit a { color: inherit; text-decoration: underline; text-underline-offset: 1px; }
+.vehicle-meta { margin-top: 7px; }
+@media (max-width: 370px) { .vehicle-miniature { flex-basis: 100px; width: 100px; } .vehicle-miniature img { width: 100px; } .brand-copy strong { font-size: 15px; } .ford-official-logo { width: 76px; } }
