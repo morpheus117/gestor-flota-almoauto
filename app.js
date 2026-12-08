@@ -10,6 +10,9 @@ let me = null;
 let vehicles = [];
 let confirmed = [];
 let history = [];
+let historyPage = 0;
+let historyTotal = 0;
+const HISTORY_PAGE_SIZE = 50;
 let refreshTimer = null;
 let loading = false;
 
@@ -42,6 +45,33 @@ function setLoggedIn(logged) {
   $('userLabel').hidden = !logged;
   $('userLabel').textContent = logged ? (me?.display_name || '') : '';
 }
+// Fotografías ilustrativas de modelos Ford, procedentes de Wikimedia Commons.
+// No son necesariamente las unidades ni el año de matriculación del concesionario.
+// Créditos enlazados a cada fichero y a su licencia CC BY-SA.
+const MODEL_PHOTOS = [
+  { matches: ['e-transit'], file: 'Ford E-Transit 1X7A1522.jpg', author: 'Alexander Migl' },
+  { matches: ['tourneo custom'], file: 'Ford Tourneo Custom (2023) IMG 9655.jpg', author: 'Alexander Migl' },
+  { matches: ['transit courier'], file: 'Ford Transit Courier (2nd generation) DSC 7943.jpg', author: 'Alexander Migl' },
+  { matches: ['transit connect'], file: 'Ford Transit Connect (3rd generation) IMG 3395.jpg', author: 'Alexander Migl' },
+  { matches: ['transit custom'], file: 'Ford Transit Custom (2023) 1X7A1608.jpg', author: 'Alexander Migl' },
+  { matches: ['transit'], file: '2021 Ford Transit 350.jpg', author: 'DestinationFearFan' },
+];
+function modelPhoto(model) {
+  const lower = String(model).toLowerCase();
+  const match = MODEL_PHOTOS.find(p => p.matches.some(key => lower.includes(key)));
+  if (!match) return '';
+  const path = encodeURIComponent(match.file).replace(/%2F/g, '/');
+  const img = 'https://commons.wikimedia.org/wiki/Special:FilePath/' + path + '?width=560';
+  const page = 'https://commons.wikimedia.org/wiki/File:' + path;
+  return `<div class="vehicle-photo">
+    <img alt="Foto ilustrativa del modelo ${escapeHtml(model)}" src="${escapeHtml(img)}"
+      loading="lazy" decoding="async" onerror="this.style.display='none'">
+    <div class="photo-credit"><a href="${escapeHtml(page)}" target="_blank" rel="noopener noreferrer"
+      title="Autor: ${escapeHtml(match.author)}; licencia Creative Commons BY-SA 4.0">
+      Foto ilustrativa · ${escapeHtml(match.author)} / CC BY-SA 4.0</a></div>
+  </div>`;
+}
+
 function formatBadge(value, late = false) {
   if (late) return '<span class="pill retrasada">● Retrasada</span>';
   const labels = { 'disponible': 'Disponible', 'reservada': 'Reservada', 'en-uso': 'En uso', 'bloqueada': 'Bloqueada' };
@@ -111,18 +141,17 @@ async function loadData(silent = false) {
   loading = true;
   try {
     // Dos lecturas separadas: todas las reservas confirmadas y 80 eventos históricos.
-    const [fleetResponse, openResponse, historyResponse] = await Promise.all([
+    const [fleetResponse, openResponse] = await Promise.all([
       db.from('vehicles').select('id,plate,model,active').order('plate', { ascending: true }),
       db.from('bookings').select('*').eq('status', 'confirmed').order('starts_at', { ascending: true }).limit(1000),
-      db.from('bookings').select('*').neq('status', 'confirmed').order('created_at', { ascending: false }).limit(80),
     ]);
-    for (const response of [fleetResponse, openResponse, historyResponse]) {
+    for (const response of [fleetResponse, openResponse]) {
       if (response.error) throw response.error;
     }
     vehicles = fleetResponse.data;
     confirmed = openResponse.data;
-    history = historyResponse.data;
     render();
+    await loadHistory();
     if (!silent) showMessage('Información actualizada.', 'success');
   } catch (error) {
     showMessage('Error al actualizar: ' + errorText(error));
@@ -150,6 +179,7 @@ function render() {
     if (state.late) nextText = `⚠ Devolución pendiente: ${escapeHtml(state.booking.seller)}`;
     return `<article class="vehicle-card">
       <div class="vehicle-top"><div class="vehicle-symbol" aria-hidden="true">🚐</div>${formatBadge(state.status, state.late)}</div>
+      ${modelPhoto(vehicle.model)}
       <div class="plate">${escapeHtml(vehicle.plate)}</div><div class="model">${escapeHtml(vehicle.model)}</div>
       <div class="vehicle-meta">${nextText}</div>
     </article>`;
@@ -165,24 +195,145 @@ function render() {
     const display = bookingDisplayState(b, confirmed, now);
     const late = display === 'en-uso' && new Date(b.ends_at) <= now;
     const badge = late ? formatBadge('en-uso', true) : formatBadge(display);
-    // Un turno pendiente que nunca pudo iniciarse porque otro sigue abierto
-    // puede cancelarse sin registrar una devolución ficticia.
+    // Confirmar entrega física distingue un uso comprobado de un horario previsto.
+    // Una devolución puede registrarse ANTES del fin previsto, pero nunca antes del inicio.
+    const handover = display === 'en-uso' && !b.handed_over_at
+      ? `<button class="button small secondary" type="button" data-action="handover" data-id="${escapeHtml(b.id)}">Confirmar entrega física</button>` : '';
     const action = display === 'en-uso'
-      ? `<button class="button small primary" type="button" data-action="return" data-id="${escapeHtml(b.id)}">Registrar devolución</button>`
+      ? `${handover}<button class="button small primary" type="button" data-action="return" data-id="${escapeHtml(b.id)}">${new Date(b.ends_at) > now ? 'Devolución anticipada' : 'Registrar devolución'}</button>`
       : `<button class="button small ghost-danger" type="button" data-action="cancel" data-id="${escapeHtml(b.id)}">Cancelar</button>`;
+    const evidence = b.handed_over_at ? `<div class="proof-line">✓ Entrega verificada: ${escapeHtml(formatMadrid(b.handed_over_at))}</div>`
+      : display === 'en-uso' ? '<div class="proof-line pending">Entrega física sin confirmar</div>' : '';
     return `<tr><td>${escapeHtml(vehicle?.plate || '—')}</td><td>${escapeHtml(b.seller)}</td>
       <td>${escapeHtml(formatMadrid(b.starts_at))}</td><td>${escapeHtml(formatMadrid(b.ends_at))}</td>
-      <td>${badge}</td><td>${action}</td></tr>`;
+      <td>${badge}${evidence}</td><td class="action-cell">${action}</td></tr>`;
   }).join('') || '<tr><td colspan="6" class="empty">No hay reservas confirmadas.</td></tr>';
 
+  // La consulta histórica se pagina por servidor, no se limita a los últimos 80.
+  for (const id of ['historyVehicle', 'lookupVehicle']) {
+    const select = $(id);
+    const chosen = select.value;
+    select.innerHTML = '<option value="">'+(id === 'lookupVehicle' ? 'Selecciona un vehículo' : 'Todas las furgonetas')+'</option>'
+      + vehicles.map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.plate)} · ${escapeHtml(v.model)}</option>`).join('');
+    if (vehicles.some(v => v.id === chosen)) select.value = chosen;
+  }
+
+}
+
+// Todos los usos pasados se conservan en PostgreSQL. Paginación y filtros de servidor.
+function historyQuery() {
+  let query = db.from('bookings').select('*', { count: 'exact' });
+  const selectedVehicle = $('historyVehicle').value;
+  const seller = $('historySeller').value.trim().slice(0, 100);
+  if (selectedVehicle) query = query.eq('vehicle_id', selectedVehicle);
+  if (seller) query = query.ilike('seller', '%' + seller.replace(/[%_]/g, '\\$&') + '%');
+  if ($('historyFrom').value) query = query.gte('starts_at', madridToISOString($('historyFrom').value + 'T00:00'));
+  if ($('historyTo').value) {
+    const day = new Date($('historyTo').value + 'T12:00:00Z');
+    day.setUTCDate(day.getUTCDate() + 1);
+    const next = day.toISOString().slice(0,10);
+    query = query.lt('starts_at', madridToISOString(next + 'T00:00'));
+  }
+  return query;
+}
+async function loadHistory() {
+  try {
+    if ($('historyFrom').value && $('historyTo').value && $('historyFrom').value > $('historyTo').value)
+      throw new Error('El inicio del filtro no puede ser posterior al fin.');
+    const { data, count, error } = await historyQuery()
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(historyPage * HISTORY_PAGE_SIZE, (historyPage + 1) * HISTORY_PAGE_SIZE - 1);
+    if (error) throw error;
+    history = data || [];
+    historyTotal = count || 0;
+    renderHistory();
+  } catch (error) { showMessage('Error consultando el histórico: ' + errorText(error)); }
+}
+function renderHistory() {
   $('historyRows').innerHTML = history.map(b => {
     const vehicle = vehicles.find(v => v.id === b.vehicle_id);
-    const finished = b.status === 'completed';
-    return `<tr><td>${escapeHtml(vehicle?.plate || '—')}</td><td>${escapeHtml(b.seller)}</td>
-      <td>${escapeHtml(formatMadrid(b.starts_at))}</td><td>${escapeHtml(formatMadrid(b.ends_at))}</td>
-      <td>${finished ? 'Devuelta' : 'Cancelada'}</td>
-      <td>${escapeHtml(formatMadrid(finished ? b.returned_at : b.cancelled_at))}</td></tr>`;
-  }).join('') || '<tr><td colspan="6" class="empty">Todavía no hay movimientos históricos.</td></tr>';
+    const state = b.status === 'completed' ? 'Devuelta'
+      : b.status === 'cancelled' ? 'Cancelada' : 'Abierta / pendiente de devolución';
+    const evidence = b.handed_over_at
+      ? 'Entrega física confirmada'
+      : 'Entrega física NO verificada';
+    return '<tr><td>' + escapeHtml(vehicle?.plate || '—') + '</td>'
+      + '<td>' + escapeHtml(b.seller) + '</td>'
+      + '<td>' + escapeHtml(formatMadrid(b.starts_at)) + '</td>'
+      + '<td>' + (b.handed_over_at ? escapeHtml(formatMadrid(b.handed_over_at)) : 'No consta') + '</td>'
+      + '<td>' + escapeHtml(formatMadrid(b.ends_at)) + '</td>'
+      + '<td>' + (b.returned_at ? escapeHtml(formatMadrid(b.returned_at)) : '—') + '</td>'
+      + '<td>' + escapeHtml(state) + '<br><small class="muted">' + escapeHtml(evidence)
+      + (b.return_notes ? '<br>Observaciones: ' + escapeHtml(b.return_notes) : '') + '</small></td></tr>';
+  }).join('') || '<tr><td colspan="7" class="empty">No hay registros con estos filtros.</td></tr>';
+  $('historyCount').textContent = historyTotal + ' registros · página ' + (historyPage + 1);
+  $('historyPrevBtn').disabled = historyPage === 0;
+  $('historyNextBtn').disabled = (historyPage + 1) * HISTORY_PAGE_SIZE >= historyTotal;
+}
+function csvCell(value) {
+  let text = String(value ?? '');
+  // Previene la interpretación de fórmulas si se abre con Excel/LibreOffice.
+  if (/^[\s]*[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return '"' + text.replace(/"/g, '""') + '"';
+}
+async function exportHistory() {
+  const btn = $('exportHistoryBtn'); btn.disabled = true;
+  try {
+    const list = [];
+    let page = 0;
+    while (true) {
+      const { data, error } = await historyQuery()
+        .order('created_at', { ascending: false }).order('id', { ascending: false })
+        .range(page * 500, (page + 1) * 500 - 1);
+      if (error) throw error;
+      list.push(...data);
+      if (data.length < 500) break;
+      page++;
+      if (page > 1000) throw new Error('Exportación demasiado grande; limita los filtros.');
+    }
+    const header = ['Matricula','Modelo','Vendedor','Inicio previsto Madrid','Fin previsto Madrid',
+      'Entrega fisica confirmada Madrid','Devolucion real Madrid','Estado','Observaciones','ID reserva','Registrada Madrid'];
+    const lines = [header.map(csvCell).join(';')];
+    for (const b of list) {
+      const v = vehicles.find(x => x.id === b.vehicle_id);
+      const values = [v?.plate || '',v?.model || '',b.seller,formatMadrid(b.starts_at),formatMadrid(b.ends_at),
+        b.handed_over_at ? formatMadrid(b.handed_over_at) : '',b.returned_at ? formatMadrid(b.returned_at) : '',
+        b.status,b.return_notes || '',b.id,formatMadrid(b.created_at)];
+      lines.push(values.map(csvCell).join(';'));
+    }
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'almoauto-historico-' + new Date().toISOString().slice(0,10) + '.csv';
+    a.click(); URL.revokeObjectURL(url);
+    showMessage('Exportación generada: ' + list.length + ' registros.', 'success');
+  } catch(error) { showMessage('Error exportando el histórico: ' + errorText(error)); }
+  finally { btn.disabled = false; }
+}
+async function lookupResponsibility() {
+  const vehicle = $('lookupVehicle').value;
+  const local = $('lookupAt').value;
+  if (!vehicle || !local) return showMessage('Selecciona una furgoneta y el momento de la incidencia.');
+  $('lookupBtn').disabled = true;
+  try {
+    const {data, error} = await db.rpc('lookup_vehicle_usage', {
+      p_vehicle_id:vehicle, p_at:madridToISOString(local),
+    });
+    if (error) throw error;
+    if (!data?.length) {
+      $('lookupResult').textContent='Sin utilización o reserva coincidente registrada para ese instante.';
+      return;
+    }
+    $('lookupResult').innerHTML = data.map(b => {
+      const confirmed = !!b.handed_over_at && new Date(b.handed_over_at) <= new Date(madridToISOString(local));
+      return '<div class="lookup-entry"><strong>Vendedor registrado: ' + escapeHtml(b.seller) + '</strong>'
+        + '<p>' + (confirmed ? '✓ Entrega física confirmada' : '⚠ Uso previsto, entrega física NO verificada') + '</p>'
+        + '<p>Inicio previsto: ' + escapeHtml(formatMadrid(b.starts_at))
+        + ' · Entrega confirmada: ' + (b.handed_over_at ? escapeHtml(formatMadrid(b.handed_over_at)) : 'No consta')
+        + ' · Devolución: ' + (b.returned_at ? escapeHtml(formatMadrid(b.returned_at)) : 'Pendiente') + '</p></div>';
+    }).join('');
+  } catch(error) { showMessage('Error al investigar el uso: ' + errorText(error)); }
+  finally { $('lookupBtn').disabled = false; }
 }
 
 $('loginForm').addEventListener('submit', async e => {
@@ -220,10 +371,16 @@ $('bookingForm').addEventListener('submit', async e => {
 
   $('bookBtn').disabled = true;
   try {
-    const { error } = await db.rpc('create_booking', {
+    const immediate = $('startsNow').checked;
+    const { data: createdId, error } = await db.rpc('create_booking', {
       p_vehicle_id: vehicleId, p_seller: seller, p_starts_at: startsAt, p_ends_at: endsAt,
     });
     if (error) throw error;
+    let handoverIssue = '';
+    if (immediate) {
+      const { error: handoverError } = await db.rpc('register_handover', { p_booking_id: createdId });
+      if (handoverError) handoverIssue = ' Reserva creada, pero la entrega física NO se pudo confirmar: ' + errorText(handoverError);
+    }
     formError('');
     $('seller').value = '';
     $('startsNow').checked = false;
@@ -231,7 +388,8 @@ $('bookingForm').addEventListener('submit', async e => {
     $('startsAt').required = true;
     defaultDates();
     await loadData(true);
-    showMessage('Reserva registrada por la administradora. Se bloqueará automáticamente desde su inicio hasta registrar la devolución.', 'success');
+    if (handoverIssue) showMessage(handoverIssue);
+    else showMessage('Reserva registrada. El vehículo permanece bloqueado hasta la devolución manual.', 'success');
   } catch (error) {
     formError(errorText(error));
     await loadData(true);
@@ -245,19 +403,44 @@ $('activeRows').addEventListener('click', async e => {
   const booking = confirmed.find(x => x.id === btn.dataset.id);
   if (!booking) return;
   const question = action === 'return'
-    ? `¿Confirmas que la furgoneta ya se ha devuelto físicamente?\nVendedor: ${booking.seller}`
-    : `¿Cancelar la reserva futura de ${booking.seller}?`;
+    ? `¿La furgoneta ha sido DEVUELTA FÍSICAMENTE? Se registrará la fecha y hora real.\nVendedor: ${booking.seller}`
+    : action === 'handover'
+      ? `¿Confirmas la ENTREGA FÍSICA de esta furgoneta a ${booking.seller}?`
+      : `¿Cancelar la reserva de ${booking.seller}?`;
   if (!window.confirm(question)) return;
+  let note = '';
+  if (action === 'return') {
+    note = window.prompt('Observaciones de la devolución (opcional, máximo 1000 caracteres):', '');
+    if (note === null) return;
+    if (note.length > 1000) return showMessage('Las observaciones no pueden superar 1000 caracteres.');
+  }
   btn.disabled = true;
   try {
-    const { error } = await db.rpc(action === 'return' ? 'return_booking' : 'cancel_booking', { p_booking_id: booking.id });
+    const request = action === 'return'
+      ? db.rpc('complete_usage', {p_booking_id: booking.id, p_return_note: note})
+      : action === 'handover'
+        ? db.rpc('register_handover', {p_booking_id: booking.id})
+        : db.rpc('cancel_booking', {p_booking_id: booking.id});
+    const { error } = await request;
     if (error) throw error;
     await loadData(true);
-    showMessage(action === 'return' ? 'Devolución registrada. Vehículo liberado.' : 'Reserva cancelada. Franja liberada.', 'success');
+    showMessage(action === 'return' ? 'Devolución física registrada con hora real (incluso anticipada).'
+      : action === 'handover' ? 'Entrega física confirmada y archivada.'
+      : 'Reserva cancelada y conservada en histórico.', 'success');
   } catch (error) { showMessage(errorText(error)); await loadData(true); }
   finally { btn.disabled = false; }
 });
 
+$('historySearchBtn').addEventListener('click', () => { historyPage=0; loadHistory(); });
+$('historyClearBtn').addEventListener('click', () => {
+  $('historyVehicle').value=''; $('historySeller').value='';
+  $('historyFrom').value=''; $('historyTo').value=''; historyPage=0; loadHistory();
+});
+$('historyPrevBtn').addEventListener('click', () => { if(historyPage>0) {historyPage--;loadHistory();} });
+$('historyNextBtn').addEventListener('click', () => { if((historyPage+1)*HISTORY_PAGE_SIZE<historyTotal){historyPage++;loadHistory();} });
+$('exportHistoryBtn').addEventListener('click', exportHistory);
+$('lookupBtn').addEventListener('click', lookupResponsibility);
+$('lookupAt').value = madridLocal(new Date());
 $('refreshBtn').addEventListener('click', () => loadData());
 $('importFleetBtn').addEventListener('click', importVehicles);
 $('startsNow').addEventListener('change', () => {
