@@ -98,7 +98,7 @@ function syncVehicleSelect(id, { all = false, activeOnly = false } = {}) {
 }
 function formatBadge(value, late = false) {
   if (late) return '<span class="pill retrasada">● Retrasada</span>';
-  const labels = { 'disponible': 'Disponible', 'reservada': 'Reservada', 'en-uso': 'En uso', 'bloqueada': 'Bloqueada' };
+  const labels = { 'disponible': 'Disponible', 'reservada': 'Reservada', 'pendiente': 'Inicio pendiente', 'en-uso': 'En uso', 'bloqueada': 'Bloqueada' };
   return `<span class="pill ${value}">● ${labels[value] || value}</span>`;
 }
 function defaultDates() {
@@ -189,17 +189,36 @@ function render() {
   const states = vehicles.map(v => ({ vehicle: v, state: vehicleState(v.id, confirmed, now) }));
   $('totalStat').textContent = vehicles.length;
   $('availableStat').textContent = states.filter(x => x.state.status === 'disponible').length;
-  $('reservedStat').textContent = states.filter(x => x.state.status === 'reservada').length;
   $('inUseStat').textContent = states.filter(x => x.state.status === 'en-uso').length;
+  $('reservedStat').textContent = states.filter(x => ['reservada', 'pendiente'].includes(x.state.status)).length;
   $('updatedAt').textContent = 'Actualizado ' + new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(now);
   $('demoWarning').hidden = !vehicles.some(v => v.plate.startsWith('DEMO-'));
+  // Avisos derivados de los datos y la hora: nunca activan ni cierran usos.
+  const alerts = confirmed.flatMap(b => {
+    const vehicle = vehicles.find(v => v.id === b.vehicle_id);
+    const plate = escapeHtml(vehicle?.plate || 'Furgoneta');
+    const seller = escapeHtml(b.seller);
+    const display = bookingDisplayState(b, confirmed, now);
+    if (display === 'en-uso' && new Date(b.ends_at) <= now)
+      return [`⚠ Devolución retrasada: ${plate}, ${seller}. Fin previsto: ${escapeHtml(formatMadrid(b.ends_at))}.`];
+    if (display === 'pendiente' && new Date(b.starts_at) <= now)
+      return [`⚠ Inicio pendiente de confirmación: ${plate}, ${seller}. Previsto: ${escapeHtml(formatMadrid(b.starts_at))}. Pulsa «Iniciar uso» si ya se entregó, o cancela la reserva.`];
+    if (display === 'bloqueada' && new Date(b.starts_at) <= now)
+      return [`⛔ Reserva bloqueada: ${plate}, ${seller}. Hay otra reserva anterior sin resolver o una entrega pendiente de devolución.`];
+    return [];
+  });
+  $('alertsPanel').hidden = alerts.length === 0;
+  $('alertsCount').textContent = String(alerts.length);
+  $('alertsList').innerHTML = alerts.map(a => `<li>${a}</li>`).join('');
   $('setupFleet').hidden = vehicles.length > 0;
 
   const fleetMarkup = states.map(({ vehicle, state }) => {
     let nextText = 'Sin reservas pendientes';
     if (state.booking) nextText = state.status === 'en-uso'
-      ? `${escapeHtml(state.booking.seller)} · Hasta ${escapeHtml(formatMadrid(state.booking.ends_at))}`
-      : `Próxima: ${escapeHtml(formatMadrid(state.booking.starts_at))}`;
+      ? `Uso iniciado: ${escapeHtml(state.booking.seller)} · Hasta ${escapeHtml(formatMadrid(state.booking.ends_at))}`
+      : state.status === 'pendiente'
+        ? `⚠ Pendiente de inicio manual: ${escapeHtml(state.booking.seller)}`
+        : `Próxima: ${escapeHtml(formatMadrid(state.booking.starts_at))}`;
     if (state.late) nextText = `⚠ Devolución pendiente: ${escapeHtml(state.booking.seller)}`;
     return `<article class="vehicle-card">
       <div class="vehicle-top"><div class="vehicle-symbol" aria-hidden="true">🚐</div>${formatBadge(state.status, state.late)}</div>
@@ -223,15 +242,17 @@ function render() {
     const display = bookingDisplayState(b, confirmed, now);
     const late = display === 'en-uso' && new Date(b.ends_at) <= now;
     const badge = late ? formatBadge('en-uso', true) : formatBadge(display);
-    // Confirmar entrega física distingue un uso comprobado de un horario previsto.
-    // Una devolución puede registrarse ANTES del fin previsto, pero nunca antes del inicio.
-    const handover = display === 'en-uso' && !b.handed_over_at
-      ? `<button class="button small secondary" type="button" data-action="handover" data-id="${escapeHtml(b.id)}">Confirmar entrega física</button>` : '';
+    // La reserva NO pasa a «En uso» por el reloj. Solo este botón inicia físicamente el uso.
+    const startButton = display === 'pendiente'
+      ? `<button class="button small primary" type="button" data-action="handover" data-id="${escapeHtml(b.id)}">Iniciar uso</button>` : '';
     const action = display === 'en-uso'
-      ? `${handover}<button class="button small primary" type="button" data-action="return" data-id="${escapeHtml(b.id)}">${new Date(b.ends_at) > now ? 'Devolución anticipada' : 'Registrar devolución'}</button>`
-      : `<button class="button small ghost-danger" type="button" data-action="cancel" data-id="${escapeHtml(b.id)}">Cancelar</button>`;
-    const evidence = b.handed_over_at ? `<div class="proof-line">✓ Entrega verificada: ${escapeHtml(formatMadrid(b.handed_over_at))}</div>`
-      : display === 'en-uso' ? '<div class="proof-line pending">Entrega física sin confirmar</div>' : '';
+      ? `<button class="button small primary" type="button" data-action="return" data-id="${escapeHtml(b.id)}">${new Date(b.ends_at) > now ? 'Devolución anticipada' : 'Registrar devolución'}</button>`
+      : `${startButton}<button class="button small ghost-danger" type="button" data-action="cancel" data-id="${escapeHtml(b.id)}">Cancelar</button>`;
+    const evidence = b.handed_over_at
+      ? `<div class="proof-line">✓ Inicio real: ${escapeHtml(formatMadrid(b.handed_over_at))}</div>`
+      : display === 'pendiente' ? '<div class="proof-line pending">Sin entrega: pulsa «Iniciar uso»</div>'
+      : display === 'bloqueada' ? '<div class="proof-line pending">Entrega bloqueada por turno anterior</div>'
+      : '<div class="proof-line pending">Aún no iniciada</div>';
     return `<tr><td>${escapeHtml(vehicle?.plate || '—')}</td><td>${escapeHtml(b.seller)}</td>
       <td>${escapeHtml(formatMadrid(b.starts_at))}</td><td>${escapeHtml(formatMadrid(b.ends_at))}</td>
       <td>${badge}${evidence}</td><td class="action-cell">${action}</td></tr>`;
@@ -395,16 +416,10 @@ $('bookingForm').addEventListener('submit', async e => {
 
   $('bookBtn').disabled = true;
   try {
-    const immediate = $('startsNow').checked;
-    const { data: createdId, error } = await db.rpc('create_booking', {
+    const { error } = await db.rpc('create_booking', {
       p_vehicle_id: vehicleId, p_seller: seller, p_starts_at: startsAt, p_ends_at: endsAt,
     });
     if (error) throw error;
-    let handoverIssue = '';
-    if (immediate) {
-      const { error: handoverError } = await db.rpc('register_handover', { p_booking_id: createdId });
-      if (handoverError) handoverIssue = ' Reserva creada, pero la entrega física NO se pudo confirmar: ' + errorText(handoverError);
-    }
     formError('');
     $('seller').value = '';
     $('startsNow').checked = false;
@@ -412,8 +427,7 @@ $('bookingForm').addEventListener('submit', async e => {
     $('startsAt').required = true;
     defaultDates();
     await loadData(true);
-    if (handoverIssue) showMessage(handoverIssue);
-    else showMessage('Reserva registrada. El vehículo permanece bloqueado hasta la devolución manual.', 'success');
+    showMessage('Reserva registrada, pero NO iniciada. Para entregar la furgoneta, pulsa «Iniciar uso» en la tabla de reservas.', 'success');
   } catch (error) {
     formError(errorText(error));
     await loadData(true);
@@ -429,7 +443,7 @@ $('activeRows').addEventListener('click', async e => {
   const question = action === 'return'
     ? `¿La furgoneta ha sido DEVUELTA FÍSICAMENTE? Se registrará la fecha y hora real.\nVendedor: ${booking.seller}`
     : action === 'handover'
-      ? `¿Confirmas la ENTREGA FÍSICA de esta furgoneta a ${booking.seller}?`
+      ? `¿Confirmas que INICIAS EL USO entregando físicamente esta furgoneta a ${booking.seller}? Se registrará la hora real.`
       : `¿Cancelar la reserva de ${booking.seller}?`;
   if (!window.confirm(question)) return;
   let note = '';
@@ -449,7 +463,7 @@ $('activeRows').addEventListener('click', async e => {
     if (error) throw error;
     await loadData(true);
     showMessage(action === 'return' ? 'Devolución física registrada con hora real (incluso anticipada).'
-      : action === 'handover' ? 'Entrega física confirmada y archivada.'
+      : action === 'handover' ? 'Uso iniciado manualmente: entrega registrada con hora real.'
       : 'Reserva cancelada y conservada en histórico.', 'success');
   } catch (error) { showMessage(errorText(error)); await loadData(true); }
   finally { btn.disabled = false; }
