@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b2850" />
   <meta name="description" content="Control interno de reservas y devoluciones de furgonetas." />
   <title>Gestor de Flota · Almoauto</title>
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -42,7 +42,7 @@
 
     <div id="dashboard" hidden>
       <section class="heading-row">
-        <div><p class="eyebrow">PANEL DE OPERACIONES</p><h1>Gestión de furgonetas</h1><p class="muted">Administración centralizada · Solo la responsable registra solicitudes y devoluciones · Hora de Madrid</p></div>
+        <div><p class="eyebrow">PANEL DE OPERACIONES</p><h1>Gestión de furgonetas</h1><p class="muted">Administración centralizada · Solo la responsable inicia usos y registra devoluciones · Hora de Madrid</p></div>
         <button id="refreshBtn" class="button secondary" type="button">↻ Actualizar</button>
       </section>
 
@@ -63,6 +63,11 @@
         <div class="stat"><span class="stat-label">En uso</span><strong id="inUseStat">—</strong></div>
       </section>
 
+      <section id="alertsPanel" class="panel operation-alerts section-block" aria-labelledby="alertsTitle" aria-live="polite" hidden>
+        <h2 id="alertsTitle">⚠ Avisos que requieren atención (<span id="alertsCount">0</span>)</h2>
+        <ul id="alertsList" class="alerts-list"></ul>
+      </section>
+
       <section aria-labelledby="fleetTitle" class="section-block">
         <div class="section-head"><div><h2 id="fleetTitle">Estado de la flota</h2><p class="muted">Selecciona un vehículo en el formulario inferior para crear una reserva.</p></div><small id="updatedAt" class="muted"></small></div>
         <div id="fleetGrid" class="fleet-grid" aria-live="polite"></div>
@@ -76,28 +81,29 @@
             <select id="vehicleId" required><option value="">Selecciona un vehículo</option></select>
             <label for="seller">Vendedor responsable</label>
             <input id="seller" type="text" minlength="2" maxlength="100" required autocomplete="off" placeholder="Ej.: Marta García" />
-            <label class="checkline" for="startsNow"><input id="startsNow" type="checkbox" /> Entrega inmediata (comunicada verbalmente)</label>
+            <label class="checkline" for="startsNow"><input id="startsNow" type="checkbox" /> Reservar con inicio previsto ahora (después pulsa «Iniciar uso»)</label>
             <div class="form-cols">
               <div><label for="startsAt">Inicio previsto</label><input id="startsAt" type="datetime-local" step="60" required /></div>
               <div><label for="endsAt">Fin previsto</label><input id="endsAt" type="datetime-local" step="60" required /></div>
             </div>
             <div id="formError" class="notice error" role="alert" hidden></div>
             <button id="bookBtn" class="button primary full" type="submit">Confirmar reserva</button>
-            <p class="fineprint">El sistema comprueba automáticamente conflictos. La primera reserva registrada tiene prioridad. Una furgoneta en uso no admite nuevas reservas hasta su devolución manual.</p>
+            <p class="fineprint">El sistema comprueba conflictos. Una reserva no supone una entrega: solo comienza el uso cuando la administradora pulsa «Iniciar uso». La devolución también se confirma manualmente.</p>
           </form>
         </div>
         <div class="panel tips-panel"><h2>¿Cómo funciona?</h2>
           <div class="tip"><span class="dot available"></span><div><strong>Disponible</strong><p>Sin reservas pendientes. Se puede seleccionar para nuevas fechas.</p></div></div>
-          <div class="tip"><span class="dot reserved"></span><div><strong>Reservada</strong><p>Existe una reserva futura. Otras franjas libres siguen permitidas.</p></div></div>
-          <div class="tip"><span class="dot using"></span><div><strong>En uso</strong><p>La hora de inicio ya ha llegado. La devolución se registra manualmente.</p></div></div>
+          <div class="tip"><span class="dot reserved"></span><div><strong>Reservada</strong><p>Franja futura pendiente de entrega. No significa que se esté usando.</p></div></div>
+          <div class="tip"><span class="dot pending"></span><div><strong>Inicio pendiente</strong><p>La hora prevista ya ha llegado, pero nadie ha pulsado «Iniciar uso». Se muestra un aviso y se puede iniciar o cancelar.</p></div></div>
+          <div class="tip"><span class="dot using"></span><div><strong>En uso</strong><p>La administradora ha pulsado «Iniciar uso» y ha registrado la entrega física. La devolución se registra manualmente.</p></div></div>
           <div class="tip"><span class="dot overdue"></span><div><strong>Retrasada</strong><p>Se ha superado el fin previsto sin devolución. Se bloquean nuevas reservas.</p></div></div>
-          <div class="footnote">El inicio del uso es automático al llegar la hora. Solo la administradora libera la furgoneta, mediante devolución manual. Se actualiza cada 30 segundos. Para cambios inmediatos, pulsa <strong>Actualizar</strong>.</div>
+          <div class="footnote">El inicio y la devolución son siempre manuales. Pasar de la hora prevista solo genera un aviso; no inicia ni libera el vehículo. Se actualiza cada 30 segundos. Para cambios inmediatos, pulsa <strong>Actualizar</strong>.</div>
         </div>
       </section>
 
       <section class="section-block" aria-labelledby="bookingsTitle">
-        <div class="section-head"><div><h2 id="bookingsTitle">Reservas confirmadas</h2><p class="muted">Reservas futuras, usos en curso y turnos bloqueados por devoluciones pendientes.</p></div></div>
-        <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Furgoneta</th><th>Vendedor</th><th>Inicio</th><th>Fin previsto</th><th>Estado / entrega</th><th>Acción</th></tr></thead><tbody id="activeRows"></tbody></table></div></div>
+        <div class="section-head"><div><h2 id="bookingsTitle">Reservas confirmadas</h2><p class="muted">Reservas futuras, inicios pendientes, usos iniciados manualmente y turnos bloqueados.</p></div></div>
+        <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Furgoneta</th><th>Vendedor</th><th>Inicio previsto</th><th>Fin previsto</th><th>Estado / entrega</th><th>Acción</th></tr></thead><tbody id="activeRows"></tbody></table></div></div>
       </section>
 
       <section class="section-block" aria-labelledby="historyTitle">
@@ -135,12 +141,12 @@
             <div><button id="lookupBtn" type="button" class="button primary">Consultar responsable</button></div>
           </div>
           <div id="lookupResult" class="lookup-result" role="status" aria-live="polite">Selecciona un vehículo y una fecha para consultar los registros.</div>
-          <p class="fineprint">Si no existe confirmación expresa de entrega, se indicará «uso previsto, no verificado». La aplicación identifica al vendedor registrado, pero no prueba quién conducía físicamente.</p>
+          <p class="fineprint">Si no existe confirmación expresa de entrega, se indicará «reserva prevista, no verificada». La aplicación identifica al vendedor registrado, pero no prueba quién conducía físicamente.</p>
         </div>
       </section>
     </div>
   </main>
   <footer class="wrap footer">Gestor de Flota Almoauto · Herramienta interna, no oficial de Ford Motor Company.</footer>
-  <script type="module" src="./app.js?v=3"></script>
+  <script type="module" src="./app.js?v=4"></script>
 </body>
 </html>
