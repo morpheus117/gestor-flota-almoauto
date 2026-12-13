@@ -15,20 +15,36 @@ test('Franjas adyacentes válidas; franjas solapadas denegadas', () => {
   assert.equal(overlap('2026-12-08T09:00Z', '2026-12-08T10:00Z', '2026-12-08T10:00Z', '2026-12-08T11:00Z'), false);
   assert.equal(overlap('2026-12-08T09:00Z', '2026-12-08T10:00Z', '2026-12-08T09:59Z', '2026-12-08T11:00Z'), true);
 });
-test('Transición automática e incidencia sin devolución', () => {
-  const b = { vehicle_id: 'a', status: 'confirmed', seller: 'Ana', starts_at: '2026-12-08T10:00:00Z', ends_at: '2026-12-08T12:00:00Z' };
+test('Nunca inicia el uso por llegar la hora, ni por vencer el fin', () => {
+  const b = { id: 'primera', vehicle_id: 'a', status: 'confirmed', seller: 'Ana',
+    starts_at: '2026-12-08T10:00:00Z', ends_at: '2026-12-08T12:00:00Z', handed_over_at: null };
   assert.equal(vehicleState('a', [b], new Date('2026-12-08T09:00:00Z')).status, 'reservada');
-  assert.equal(vehicleState('a', [b], new Date('2026-12-08T11:00:00Z')).status, 'en-uso');
-  assert.equal(vehicleState('a', [b], new Date('2026-12-08T13:00:00Z')).late, true);
-  assert.equal(vehicleState('a', [{ ...b, status: 'completed' }], new Date('2026-12-08T13:00:00Z')).status, 'disponible');
+  assert.equal(vehicleState('a', [b], new Date('2026-12-08T10:00:00Z')).status, 'pendiente');
+  assert.equal(vehicleState('a', [b], new Date('2026-12-08T13:00:00Z')).status, 'pendiente');
+  assert.equal(vehicleState('a', [b], new Date('2026-12-08T13:00:00Z')).late, false);
+  assert.equal(bookingDisplayState(b, [b], new Date('2026-12-08T13:00:00Z')), 'pendiente');
   assert.ok(conflictWithConfirmed('a', '2026-12-08T11:00:00Z', '2026-12-08T12:30:00Z', [b]));
 });
 
-test('Tras vencer el fin sigue en uso hasta devolución manual', () => {
+test('Inicio manual registrado cambia a En uso y solo devolución lo libera', () => {
+  const b = { id: 'primera', vehicle_id: 'a', status: 'confirmed', seller: 'Ana',
+    starts_at: '2026-12-08T10:00:00Z', ends_at: '2026-12-08T12:00:00Z' };
+  const afterStart = new Date('2026-12-08T11:00:00Z');
+  const actual = { ...b, handed_over_at: '2026-12-08T11:00:00Z' };
+  assert.equal(vehicleState('a', [b], afterStart).status, 'pendiente');
+  assert.equal(vehicleState('a', [actual], afterStart).status, 'en-uso');
+  assert.equal(bookingDisplayState(actual, [actual], afterStart), 'en-uso');
+  assert.equal(vehicleState('a', [actual], new Date('2026-12-08T13:00:00Z')).late, true);
+  assert.equal(vehicleState('a', [{...actual,status:'completed',returned_at:'2026-12-08T13:01:00Z'}], new Date('2026-12-08T14:00:00Z')).status, 'disponible');
+});
+
+test('Turnos encadenados: bloquea el segundo hasta cerrar el primero', () => {
   const b = { id: 'primera', vehicle_id: 'f1', status: 'confirmed', seller: 'Luis',
-    starts_at: '2026-12-08T08:00:00Z', ends_at: '2026-12-08T09:00:00Z' };
+    starts_at: '2026-12-08T08:00:00Z', ends_at: '2026-12-08T09:00:00Z',
+    handed_over_at: '2026-12-08T08:10:00Z' };
   const later = { id: 'segunda', vehicle_id: 'f1', status: 'confirmed', seller: 'Irene',
-    starts_at: '2026-12-08T09:00:00Z', ends_at: '2026-12-08T10:00:00Z' };
+    starts_at: '2026-12-08T09:00:00Z', ends_at: '2026-12-08T10:00:00Z',
+    handed_over_at: null };
   const now = new Date('2026-12-08T09:30:00Z');
   const state = vehicleState('f1', [b, later], now);
   assert.equal(state.status, 'en-uso');
@@ -36,9 +52,21 @@ test('Tras vencer el fin sigue en uso hasta devolución manual', () => {
   assert.equal(state.booking.id, 'primera');
   assert.equal(bookingDisplayState(later, [b, later], now), 'bloqueada');
   assert.equal(bookingDisplayState(b, [b, later], now), 'en-uso');
-  // Al registrar la devolución, el primer turno desaparece de abiertos.
-  assert.equal(vehicleState('f1', [{ ...b, status: 'completed' }, later], now).booking.id, 'segunda');
-  assert.equal(bookingDisplayState(later, [{ ...b, status: 'completed' }, later], now), 'en-uso');
+  const afterReturn = [{...b,status:'completed'}, later];
+  assert.equal(vehicleState('f1', afterReturn, now).status, 'pendiente');
+  assert.equal(vehicleState('f1', afterReturn, now).booking.id, 'segunda');
+  assert.equal(bookingDisplayState(later, afterReturn, now), 'pendiente');
+});
+
+test('Dos reservas vencidas sin iniciar: solo la primera está pendiente, la segunda bloqueada', () => {
+  const earlier = { id:'a', vehicle_id:'f1', status:'confirmed',
+    starts_at:'2026-12-08T08:00Z',ends_at:'2026-12-08T09:00Z' };
+  const later = { id:'b', vehicle_id:'f1', status:'confirmed',
+    starts_at:'2026-12-08T09:00Z',ends_at:'2026-12-08T10:00Z' };
+  const now = new Date('2026-12-08T11:00Z');
+  assert.equal(bookingDisplayState(earlier,[earlier,later],now),'pendiente');
+  assert.equal(bookingDisplayState(later,[earlier,later],now),'bloqueada');
+  assert.equal(vehicleState('f1',[earlier,later],now).status,'pendiente');
 });
 
 test('Una reserva posterior, aunque libre, no equivale a disponible sin más', () => {
