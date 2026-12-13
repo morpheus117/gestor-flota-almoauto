@@ -7,10 +7,10 @@ Aplicación web sencilla para la **administradora de la flota** del concesionari
 - Un **único usuario administrador** (controlado por la tabla `staff` y autenticado por Supabase Auth).
 - Seis vehículos importados **una sola vez** desde un JSON seleccionado localmente; matrícula y modelo.
 - Vista de disponibilidad, reservas futuras, usos actuales, retrasos y turnos bloqueados.
-- Reserva por vendedor y fecha/hora de inicio y fin; también opción **Entrega inmediata**.
+- Reserva por vendedor y fecha/hora de inicio y fin; también opción de **reserva para ahora**, que requiere después pulsar **Iniciar uso**.
 - Detección de conflictos previa en la interfaz **y garantizada en PostgreSQL** mediante exclusión GiST (incluida la concurrencia).
-- Las reservas confirmadas pasan automáticamente a «En uso» al llegar su hora, **sin liberar el vehículo a la hora de fin**.
-- La administradora **confirma manualmente la devolución**. Hasta entonces el vehículo continúa ocupado y no acepta reservas nuevas, incluso futuras.
+- Las reservas **nunca se inician automáticamente**: la administradora pulsa **Iniciar uso** para registrar la hora real de entrega.
+- La administradora también **confirma manualmente la devolución**. Desde el inicio manual hasta la devolución, el vehículo permanece ocupado, aunque venza el fin previsto.
 - Cancelación de reservas futuras; un turno que quedó bloqueado por la devolución anterior puede cancelarse aunque haya pasado su inicio.
 - Registro de devoluciones y cancelaciones sin borrar el historial.
 - Horarios de Madrid (`Europe/Madrid`), con rechazo de horas inexistentes o ambiguas en cambios de horario.
@@ -27,6 +27,7 @@ gestor-flota-almoauto/
 ├── vehicles.example.json  Seis vehículos de ejemplo; reemplazar antes de importar
 ├── sql/
 │   └── schema.sql         Tablas, políticas RLS, control de concurrencia y funciones RPC
+├── sql/upgrade-v4-manual-start.sql  Migración de inicio manual para instalaciones existentes
 ├── tests/
 │   └── logic.test.mjs     Pruebas automáticas de lógica y fechas
 ├── .gitignore
@@ -156,28 +157,28 @@ GitHub te pedirá iniciar sesión con un método autorizado; **no pegues nunca c
 
 **Recibir petición verbal:** solicita al vendedor nombre, furgoneta y fecha/hora de inicio y fin. Registra la solicitud en **Nueva reserva** y pulsa **Confirmar reserva**. Si hay solapamiento, aparecerá una alerta y no se guardará. La preferencia FIFO se aplica según el **orden de registro confirmado**; no existe un buzón de solicitudes verbales.
 
-**Entregar al momento:** selecciona **Entrega inmediata**, elige vehículo, vendedor y hora de devolución prevista. El sistema lo considera «En uso» desde ese momento.
+**Entregar al momento:** marca **Reservar con inicio previsto ahora**, elige vehículo, vendedor y fin previsto, confirma la reserva y a continuación pulsa **Iniciar uso**. La reserva por sí sola NO inicia el uso.
 
-**Ver flota:** verde = disponible, azul = reservada para una fecha futura, naranja = en uso, rojo = devolución retrasada o turno bloqueado.
+**Ver flota:** verde = disponible, azul = reservada futura, amarillo = inicio pendiente sin entrega, naranja = en uso confirmado manualmente, rojo = devolución retrasada o turno bloqueado.
 
 **Cancelar:** una reserva futura se cancela con **Cancelar**. Si un turno previsto nunca pudo comenzar porque el vehículo anterior no se devolvió, se marca **Bloqueada** y también se puede cancelar.
 
 **Devolución física:** cuando el vendedor confirme verbalmente que ha devuelto la furgoneta, verifica que esté en el concesionario y pulsa **Registrar devolución**. La reserva pasa al historial y la furgoneta queda libre **si no hay otra reserva pendiente**.
 
-**Si vence la hora prevista:** permanece «En uso / Retrasada» hasta que se registre su devolución. El sistema nunca la libera únicamente porque haya transcurrido el tiempo.
+**Si vence la hora prevista:** si el inicio fue confirmado, el uso continúa como «En uso / Retrasada» hasta la devolución. Si no fue confirmado, sigue como «Inicio pendiente» y la administradora puede iniciar o cancelar. El reloj no activa ni libera vehículos.
 
 **Actualizar:** se consulta la base de datos cada 30 segundos y siempre puedes pulsar **Actualizar**. El estado basado en la hora se recalcula cada 5 segundos mientras la pestaña está visible.
 
 ## Reglas y decisiones de negocio
 
 - **No hay autoservicio**: los vendedores no crean usuarios ni reservas. La administradora introduce lo que le comunican verbalmente.
-- **Inicio automático**: una reserva confirmada se considera en uso al alcanzar su hora de inicio. No implica que el sistema pueda verificar la entrega física: esa comprobación corresponde a la administradora.
+- **Inicio manual**: solo la pulsación de **Iniciar uso** registra una entrega con hora real del servidor y cambia el estado a «En uso». La hora prevista solo determina cuándo se puede iniciar y cuándo mostrar un aviso.
 - **Final manual**: la hora de fin es estimada y sirve para detectar retrasos; solo la devolución cierra el uso.
 - **Solapamientos**: se prohíben en PostgreSQL para toda reserva abierta, incluso con peticiones concurrentes. Los intervalos son `[inicio, fin)`; dos intervalos contiguos son válidos.
-- **Turnos encadenados**: si el anterior no se devuelve, el siguiente se muestra **Bloqueada**, nunca como una segunda furgoneta efectivamente entregada. Al liberar el primero, el siguiente toma su estado según la hora programada.
-- **No se crean reservas nuevas mientras una furgoneta esté en uso**, aunque sean de fechas posteriores. Se prefiere la seguridad operativa.
+- **Turnos encadenados**: si el anterior no se devuelve o sigue pendiente de inicio, el siguiente se muestra **Bloqueada** cuando llega su hora. Al resolver el primero, el segundo queda **Inicio pendiente**, nunca se inicia automáticamente.
+- **No se crean reservas nuevas mientras una furgoneta esté en uso confirmado**, aunque sean de fechas posteriores. Las reservas aún sin iniciar bloquean su franja programada; los turnos pendientes antiguos deben resolverse antes de iniciar uno posterior.
 - **FIFO**: la primera solicitud que la base de datos confirme gana en caso de concurrencia; los mensajes verbales previos no tienen una marca de tiempo verificable. La administradora debe introducirlos en orden de recepción.
-- **Cancelación**: nunca borra datos; las reservas ya iniciadas deben devolverse, salvo un turno posterior que nunca pudo comenzar por bloqueo de una entrega anterior.
+- **Cancelación**: nunca borra datos; cualquier reserva sin inicio confirmado puede cancelarse aunque la hora prevista ya haya pasado. Una vez iniciado el uso, solo se permite la devolución.
 - **Duración máxima**: 30 días por reserva para reducir errores de introducción; se puede ampliar modificando validaciones de `app.js` y `sql/schema.sql`.
 - **Hora de Madrid**: las fechas se guardan en UTC y se muestran como `Europe/Madrid`; las horas DST imposibles o ambiguas son rechazadas.
 
@@ -213,7 +214,7 @@ GitHub te pedirá iniciar sesión con un método autorizado; **no pegues nunca c
 ## Actualización v2 — fotos, devoluciones anticipadas e histórico íntegro
 
 **Ya aplicada en el proyecto Supabase conectado**: `sql/upgrade-v2-history.sql`.
-Al crear otra base de datos desde cero, ejecuta primero `sql/schema.sql` y después `sql/upgrade-v2-history.sql`.
+Al crear otra base de datos desde cero, ejecuta `sql/schema.sql`, después `sql/upgrade-v2-history.sql` y finalmente `sql/upgrade-v4-manual-start.sql`.
 Esta segunda consulta añade campos y funciones sin borrar el histórico.
 
 ### Fotografías de los modelos
@@ -227,10 +228,8 @@ Es posible sustituirlas posteriormente por fotografías propias autorizadas, mod
 
 ### Entrega y devolución
 
-- El estado «En uso» se muestra automáticamente cuando alcanza el inicio previsto,
-  para bloquear otra asignación; **eso no acredita por sí mismo la entrega física**.
-- La administradora puede pulsar **Confirmar entrega física** para registrar la hora
-  real en que verifica verbalmente que la furgoneta se ha entregado.
+- **Desde v4** el estado «En uso» se muestra solo si se confirma manualmente la entrega; nunca se activa al llegar el inicio previsto.
+- La administradora debe pulsar **Iniciar uso** para registrar la hora real en que confirma físicamente la entrega.
 - Cuando un vendedor confirma verbalmente la devolución, la administradora pulsa
   **Devolución anticipada** antes del fin programado o **Registrar devolución** después.
 - Se guarda la hora real del servidor, quién cerró el uso y observaciones opcionales
@@ -320,3 +319,45 @@ La web publicada es pública aunque esté protegida la base de datos con acceso.
 
 GitHub Actions ejecuta los tests de la lógica y la generación de opciones del
 selector `vehicleChoices`; comprueba también la sintaxis de JavaScript.
+
+
+## Actualización v4 — Inicio del uso exclusivamente manual (13/12/2026)
+
+**Regla operativa:** crear una reserva NO equivale a entregar una furgoneta. El paso a «En uso»
+se realiza únicamente cuando la administradora pulsa **Iniciar uso** y confirma la entrega física.
+
+1. **Reservada:** inicio previsto futuro. Se puede cancelar.
+2. **Inicio pendiente:** ha llegado la hora de inicio y aún no se ha entregado. Se genera un
+   aviso visible al abrir el panel, después de cada cambio y en las actualizaciones del reloj.
+   La administradora puede pulsar **Iniciar uso** o **Cancelar**. Aunque venza el fin,
+   **nunca** se convertirá automáticamente en «En uso».
+3. **En uso:** se registró la entrega manual y su hora real en `handed_over_at`. La
+   devolución también es manual, incluso si se realiza antes del fin programado.
+4. **Bloqueada:** un turno posterior ha vencido pero hay otro turno anterior por resolver
+   o una entrega física anterior aún abierta. No se permite iniciar dos usos simultáneos
+   de la misma furgoneta.
+5. **Reserva para ahora:** se registra como reserva pendiente; **no** ejecuta automáticamente
+   la entrega. Después de guardar hay que pulsar **Iniciar uso**.
+
+### Aplicar a un proyecto existente
+
+En Supabase SQL Editor ejecuta una sola vez `sql/upgrade-v4-manual-start.sql`, después
+de las migraciones anteriores. **La migración v4 ya se aplicó al proyecto conectado
+`almoauto-flota`**. Para una instalación nueva, ejecuta `schema.sql`, `upgrade-v2-history.sql`
+y `upgrade-v4-manual-start.sql` por este orden. El despliegue web usa los archivos de
+la rama `main` en GitHub Pages (si está activado).
+
+La migración conserva todas las reservas y eventos históricos sin reescribir horas,
+incluye un índice único para impedir dos entregas activas de la misma matrícula,
+y exige el inicio manual antes de permitir una devolución. La consulta de incidentes
+distingue entre **uso físico confirmado** y una simple **reserva planificada**.
+
+**Compatibilidad histórica:** las reservas cerradas antes de v4 sin marca de entrega no
+se alteran ni pasan a ser entregas «confirmadas». Si al adoptar esta versión existiesen
+reservas abiertas antiguas que figuraban «En uso» solo por haber vencido su inicio,
+la administradora debe comprobar físicamente si se entregaron y luego pulsar **Iniciar uso**
+o cancelar según corresponda. Nunca se inventa una entrega retroactiva.
+
+**Pruebas:** `node --test tests/logic.test.mjs`, además de los chequeos de sintaxis
+del flujo GitHub Actions. Las pruebas unitarias no reemplazan una comprobación
+manual en la aplicación conectada a Supabase.
