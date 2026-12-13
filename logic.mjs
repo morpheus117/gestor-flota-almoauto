@@ -32,31 +32,36 @@ export function overlap(aStart, aEnd, bStart, bEnd) {
   return new Date(aStart) < new Date(bEnd) && new Date(bStart) < new Date(aEnd);
 }
 
+// El reloj solo hace que la reserva esté pendiente: NUNCA inicia un uso.
+// Una entrega existe únicamente cuando la administradora registra handed_over_at.
 export function vehicleState(vehicleId, confirmed, now = new Date()) {
   const at = now.getTime();
   const relevant = confirmed.filter(b => b.vehicle_id === vehicleId && b.status === 'confirmed');
-  const ongoing = relevant
-    .filter(b => new Date(b.starts_at).getTime() <= at)
-    .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
-  if (ongoing.length) {
-    const booking = ongoing[0];
+  const inUse = relevant.filter(b => !!b.handed_over_at)
+    .sort((a, b) => new Date(a.handed_over_at) - new Date(b.handed_over_at));
+  if (inUse.length) {
+    const booking = inUse[0];
     return { status: 'en-uso', booking, late: new Date(booking.ends_at).getTime() <= at };
   }
-  const future = relevant
-    .filter(b => new Date(b.starts_at).getTime() > at)
+  const due = relevant.filter(b => new Date(b.starts_at).getTime() <= at)
+    .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
+  if (due.length) return { status: 'pendiente', booking: due[0], late: false };
+  const future = relevant.filter(b => new Date(b.starts_at).getTime() > at)
     .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
   return future.length
     ? { status: 'reservada', booking: future[0], late: false }
     : { status: 'disponible', booking: null, late: false };
 }
 
-// Un segundo turno cuyo inicio haya vencido NO está en uso físico: permanece
-// bloqueado hasta que la administradora cierre el turno anterior.
+// El segundo turno vencido aparece bloqueado, no «en uso».
+// Solo la entrega manual transforma una reserva en uso real.
 export function bookingDisplayState(booking, confirmed, now = new Date()) {
   if (booking.status !== 'confirmed') return booking.status;
+  const state = vehicleState(booking.vehicle_id, confirmed, now);
+  if (booking.handed_over_at) return state.booking?.id === booking.id ? 'en-uso' : 'bloqueada';
   if (new Date(booking.starts_at) > now) return 'reservada';
-  const actual = vehicleState(booking.vehicle_id, confirmed, now).booking;
-  return actual?.id === booking.id ? 'en-uso' : 'bloqueada';
+  return state.status === 'pendiente' && state.booking?.id === booking.id
+    ? 'pendiente' : 'bloqueada';
 }
 
 export function conflictWithConfirmed(vehicleId, starts, ends, confirmed) {
