@@ -21,6 +21,8 @@ begin
   if char_length(plate_normalized) not between 3 and 20 or char_length(model_normalized) not between 2 and 100 then
     raise exception 'Matrícula y modelo inválidos.';
   end if;
+  -- Serialize manual additions with initial six-vehicle import, even before an inventory exists.
+  perform pg_catalog.pg_advisory_xact_lock(2026,6);
   -- Same normalization as initial import. Unique constraint is the final concurrency guard.
   if exists(select 1 from public.vehicles v where upper(btrim(v.plate))=plate_normalized) then
     raise exception 'La matrícula ya existe.';
@@ -149,13 +151,13 @@ begin
 end $$;
 
 create or replace function public.fleet_admin_capabilities()
-returns jsonb language plpgsql stable security definer set search_path = '' as $
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
 begin
   if (select auth.uid()) is null or not exists(select 1 from public.staff where id=(select auth.uid())) then
     raise exception 'Usuario no autorizado.';
   end if;
   return jsonb_build_object('version',7,'inventory_management',true,'closed_history_purge',true);
-end $;
+end $$;
 
 revoke all on function public.fleet_admin_capabilities(),public.create_vehicle(text,text),public.update_vehicle(uuid,text,text),
   public.set_vehicle_active(uuid,boolean),public.prepare_closed_history_backup(),
