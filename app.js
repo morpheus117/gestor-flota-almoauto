@@ -1,8 +1,8 @@
 // Interfaz. Las operaciones que modifican datos pasan por funciones SQL (RPC),
 // no por INSERT/UPDATE directos desde el navegador.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
-import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, FORD_LOGO_APPROVED } from './config.js';
-import { madridLocal, madridToISOString, formatMadrid, conflictWithConfirmed, vehicleState, bookingDisplayState, vehicleChoices, historyFilters, historyStatus } from './logic.mjs?v=5';
+import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, FORD_LOGO_APPROVED } from './config.js?v=6';
+import { madridLocal, madridToISOString, formatMadrid, conflictWithConfirmed, vehicleState, bookingDisplayState, vehicleChoices, historyFilters, historyStatus, literalLike, snapshotIdentity } from './logic.mjs?v=6';
 
 const $ = id => document.getElementById(id);
 let db = null;
@@ -16,8 +16,15 @@ const HISTORY_PAGE_SIZE = 50;
 let refreshTimer = null;
 let loading = false;
 let loadPending = false;
+let loadPendingHistory = false;
 let loadWaiters = [];
 let fleetMarkupCache = null;
+let alertsMarkupCache = null;
+let historySnapshots = new Map();
+let historyValid = false;
+let historyChecked = null;
+let historyState = new Map();
+let authClosing = false;
 let activeMarkupCache = null;
 let lastSync = null;
 let dataReady = false;
@@ -82,8 +89,7 @@ function modelPhoto(model) {
   const filePage = 'https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(match.file);
   return `<figure class="vehicle-miniature">
     <img alt="Miniatura ilustrativa de ${escapeHtml(model)}" src="${escapeHtml(match.thumb)}"
-      loading="lazy" decoding="async" width="116" height="82"
-      onerror="this.hidden=true;this.parentElement.classList.add('is-missing')">
+      loading="lazy" decoding="async" width="116" height="82">
     <span class="mini-fallback" aria-hidden="true">🚐</span>
     <figcaption class="mini-credit">
       <a href="${escapeHtml(filePage)}" target="_blank" rel="noopener noreferrer"
@@ -120,13 +126,17 @@ function defaultDates() {
 }
 
 async function checkStaffAndOpen() {
+  const epoch=sessionEpoch;
+  if(authClosing) return;
   const { data: sessionData, error: sessionError } = await db.auth.getUser();
+  if(epoch!==sessionEpoch || authClosing) return;
   if (sessionError || !sessionData.user) {
-    setLoggedIn(false);
+    clearSession();
     return;
   }
   const { data: staff, error: staffError } = await db.from('staff')
     .select('id,display_name').eq('id', sessionData.user.id).maybeSingle();
+  if(epoch!==sessionEpoch || authClosing) return;
   if (staffError) throw staffError;
   if (!staff) {
     await db.auth.signOut();
@@ -139,8 +149,9 @@ async function checkStaffAndOpen() {
   setLoggedIn(true);
   defaultDates();
   await loadData();
+  if(!me || authClosing) return;
   if (refreshTimer) clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => { if (!document.hidden) loadData(true); }, 30_000);
+  refreshTimer = setInterval(() => { if (!document.hidden) loadData(true,false); }, 30_000);
 }
 
 // La administradora selecciona un archivo local. NO publicamos las matrículas
@@ -179,24 +190,51 @@ async function importVehicles() {
   } finally { if(epoch===sessionEpoch){actionBusy=false;if(me)render();} }
 }
 
-async function loadData(silent = false) {
+// Keyset order and exact count: never silently accept truncated or duplicate pages.
+// Concurrent changes that alter membership/count abort the snapshot.
+async function collectPages(makeQuery, field, ascending=true, batch=500, limit=Infinity) {
+  let total=null, cursor=null;const rows=[], ids=new Set();
+  while(true){
+    let query=makeQuery().order(field,{ascending}).order('id',{ascending});
+    if(cursor){
+      const op=ascending?'gt':'lt';
+      // Values come only from typed timestamp/uuid columns of the authorized API.
+      if(!/^[-0-9T:.+Z ]+$/.test(cursor[field]) || !/^[0-9a-f-]{36}$/i.test(cursor.id)) throw new Error('Cursor de consulta inválido.');
+      query=query.or(field+'.'+op+'.'+cursor[field]+',and('+field+'.eq.'+cursor[field]+',id.'+op+'.'+cursor.id+')');
+    }
+    const {data,count,error}=await query.range(0,batch-1);
+    if(error) throw error;
+    if(!Array.isArray(data)||!Number.isInteger(count)) throw new Error('No se pudo verificar el total de registros.');
+    if(total===null){total=count;if(total>limit)throw new Error('El histórico supera '+limit+' registros. Aplica filtros de matrícula o fechas para acotar la consulta; no se ha truncado.');}
+    // PostgREST count after applying cursor reflects remaining rows.
+    if(count!==total-rows.length) throw new Error('Los registros cambiaron durante la consulta; vuelve a actualizar.');
+    for(const row of data){if(ids.has(row.id))throw new Error('Registros duplicados durante consulta.');ids.add(row.id);rows.push(row);}
+    if(rows.length===total){
+      if(cursor){const final=await makeQuery().range(0,0);if(final.error)throw final.error;if(final.count!==total)throw new Error('El total de registros cambió durante la consulta; vuelve a actualizar.');}
+      return rows;
+    }
+    if(!data.length || rows.length>total)throw new Error('Consulta incompleta; vuelve a actualizar.');
+    cursor=data[data.length-1];
+  }
+}
+
+async function loadData(silent = false, refreshHistory=true) {
   if (!me) return;
-  if (loading) { loadPending=true; return new Promise(resolve=>loadWaiters.push(resolve)); }
+  if (loading) { loadPending=true;loadPendingHistory ||= refreshHistory; return new Promise(resolve=>loadWaiters.push(resolve)); }
   const epoch = sessionEpoch;
   loading = true;
   try {
     const [fleetResponse, openResponse] = await Promise.all([
       db.from('vehicles').select('id,plate,model,active').order('plate', { ascending: true }),
-      db.from('bookings').select('*', {count:'exact'}).eq('status', 'confirmed').order('starts_at', { ascending: true }).order('id',{ascending:true}).range(0,999),
+      collectPages(()=>db.from('bookings').select('*',{count:'exact'}).eq('status','confirmed'),'starts_at',true,500),
     ]);
     if (epoch !== sessionEpoch || !me) return;
-    for (const response of [fleetResponse, openResponse]) if (response.error) throw response.error;
-    if (openResponse.count !== openResponse.data.length) throw new Error('Hay más reservas de las que se pueden mostrar de forma segura. No se realizará ninguna operación hasta completar la consulta.');
+    if(fleetResponse.error) throw fleetResponse.error;
     vehicles = fleetResponse.data;
-    confirmed = openResponse.data;
+    confirmed = openResponse;
     lastSync = new Date(); dataReady = true; stale = false;
     render();
-    await loadHistory();
+    if(refreshHistory)await loadHistory();
   } catch (error) {
     if (epoch !== sessionEpoch || !me) return;
     stale = true;
@@ -206,21 +244,26 @@ async function loadData(silent = false) {
     loading = false;
     if(loadPending){
       loadPending=false;
+      const refresh=loadPendingHistory;loadPendingHistory=false;
       const waiters=loadWaiters;loadWaiters=[];
-      try{if(me) await loadData(true);}finally{waiters.forEach(resolve=>resolve());}
+      try{if(me) await loadData(true,refresh);}finally{waiters.forEach(resolve=>resolve());}
     }
   }
 }
 
 function render() {
   const now = new Date();
-  const states = vehicles.map(v => ({ vehicle: v, state: vehicleState(v.id, confirmed, now) })).filter(x=>x.vehicle.active);
+  const allStates=vehicles.map(v=>({vehicle:v,state:vehicleState(v.id,confirmed,now)}));
+  const states=allStates.filter(x=>x.vehicle.active);
+  const displayed=allStates.filter(x=>x.vehicle.active || x.state.booking);
+  const stateMap=new Map(allStates.map(x=>[x.vehicle.id,x.state]));
   $('totalStat').textContent = dataReady ? states.length : '—';
-  $('availableStat').textContent = dataReady ? states.filter(x => x.state.status === 'disponible').length : '—';
+  $('availableStat').textContent = dataReady ? states.filter(x => ['disponible','reservada'].includes(x.state.status)).length : '—';
   $('inUseStat').textContent = dataReady ? states.filter(x => x.state.status === 'en-uso').length : '—';
-  $('reservedStat').textContent = dataReady ? states.filter(x => ['reservada', 'pendiente'].includes(x.state.status)).length : '—';
+  $('reservedStat').textContent = dataReady ? states.filter(x => x.state.status === 'pendiente').length : '—';
   $('updatedAt').textContent = lastSync ? 'Última consulta: '+formatMadrid(lastSync) : 'Sin consulta confirmada';
   $('syncWarning').hidden = !stale;
+  $('logoutBtn').disabled=actionBusy||authClosing;
   $('bookBtn').disabled = !dataReady || stale || actionBusy;
   $('importFleetBtn').disabled = !dataReady || stale || actionBusy;
   $('demoWarning').hidden = !vehicles.some(v => v.plate.startsWith('DEMO-'));
@@ -230,14 +273,15 @@ function render() {
     const vehicle = vehicles.find(v => v.id === b.vehicle_id);
     const plate = escapeHtml(vehicle?.plate || 'Furgoneta');
     const seller = escapeHtml(b.seller);
-    const display = bookingDisplayState(b, confirmed, now);
+    const display = bookingDisplayState(b, confirmed, now,stateMap.get(b.vehicle_id));
+    const exception=vehicle?.active===false?['⚠ Vehículo inactivo con reserva abierta: '+plate+'. Resuelve manualmente el turno pendiente.']:[];
     if (display === 'en-uso' && new Date(b.ends_at) <= now) {overdue++;
-      return [`⚠ Devolución retrasada: ${plate}, ${seller}. Fin previsto: ${escapeHtml(formatMadrid(b.ends_at))}.`];}
+      return [...exception,`⚠ Devolución retrasada: ${plate}, ${seller}. Fin previsto: ${escapeHtml(formatMadrid(b.ends_at))}.`];}
     if (display === 'pendiente' && new Date(b.starts_at) <= now) {awaiting++;
-      return [`⚠ Inicio pendiente de confirmación: ${plate}, ${seller}. Previsto: ${escapeHtml(formatMadrid(b.starts_at))}. Pulsa «Iniciar uso» si ya se entregó, o cancela la reserva.`];}
+      return [...exception,`⚠ Inicio pendiente de confirmación: ${plate}, ${seller}. Previsto: ${escapeHtml(formatMadrid(b.starts_at))}. Pulsa «Iniciar uso» si ya se entregó, o cancela la reserva.`];}
     if (display === 'bloqueada' && new Date(b.starts_at) <= now) {blocked++;
-      return [`⛔ Reserva bloqueada: ${plate}, ${seller}. Hay otra reserva anterior sin resolver o una entrega pendiente de devolución.`];}
-    return [];
+      return [...exception,`⛔ Reserva bloqueada: ${plate}, ${seller}. Hay otra reserva anterior sin resolver o una entrega pendiente de devolución.`];}
+    return exception;
   });
   $('alertsPanel').hidden = alerts.length === 0;
   $('attentionSummary').hidden=!dataReady;
@@ -245,19 +289,20 @@ function render() {
   $('awaitingStat').textContent=awaiting;
   $('blockedStat').textContent=blocked;
   $('alertsCount').textContent = String(alerts.length);
-  $('alertsList').innerHTML = alerts.map(a => `<li>${a}</li>`).join('');
+  const alertMarkup=alerts.map(a=>`<li>${a}</li>`).join('');
+  if(alertMarkup!==alertsMarkupCache){$('alertsList').innerHTML=alertMarkup;alertsMarkupCache=alertMarkup;}
   $('setupFleet').hidden = !dataReady || stale || vehicles.length > 0;
 
-  const fleetMarkup = states.map(({ vehicle, state }) => {
+  const fleetMarkup = displayed.map(({ vehicle, state }) => {
     let nextText = 'Sin reservas pendientes';
     if (state.booking) nextText = state.status === 'en-uso'
       ? `Uso iniciado: ${escapeHtml(state.booking.seller)} · Hasta ${escapeHtml(formatMadrid(state.booking.ends_at))}`
       : state.status === 'pendiente'
         ? `⚠ Pendiente de inicio manual: ${escapeHtml(state.booking.seller)}`
-        : `Próxima: ${escapeHtml(formatMadrid(state.booking.starts_at))}`;
+        : `Libre ahora · próxima: ${escapeHtml(formatMadrid(state.booking.starts_at))}`;
     if (state.late) nextText = `⚠ Devolución pendiente: ${escapeHtml(state.booking.seller)}`;
     return `<article class="vehicle-card">
-      <div class="vehicle-top"><div class="vehicle-symbol" aria-hidden="true">🚐</div>${formatBadge(state.status, state.late)}</div>
+      <div class="vehicle-top"><div class="vehicle-symbol" aria-hidden="true">🚐</div>${formatBadge(state.status, state.late)}${vehicle.active?'':'<span class="pill inactiva">Inactiva · reserva abierta</span>'}</div>
       <div class="vehicle-summary">
         ${modelPhoto(vehicle.model)}
         <div class="vehicle-details"><div class="plate">${escapeHtml(vehicle.plate)}</div><div class="model">${escapeHtml(vehicle.model)}</div></div>
@@ -275,15 +320,16 @@ function render() {
 
   const activeMarkup = confirmed.map(b => {
     const vehicle = vehicles.find(v => v.id === b.vehicle_id);
-    const display = bookingDisplayState(b, confirmed, now);
+    const display = bookingDisplayState(b, confirmed, now,stateMap.get(b.vehicle_id));
     const late = display === 'en-uso' && new Date(b.ends_at) <= now;
     const badge = late ? formatBadge('en-uso', true) : formatBadge(display);
     // La reserva NO pasa a «En uso» por el reloj. Solo este botón inicia físicamente el uso.
+    const actionLabel=escapeHtml((vehicle?.plate||'Furgoneta')+' · '+b.seller);
     const startButton = display === 'pendiente'
-      ? `<button class="button small primary" type="button" data-action="handover" data-id="${escapeHtml(b.id)}">Iniciar uso</button>` : '';
+      ? `<button class="button small primary" type="button" aria-label="Iniciar uso · ${actionLabel}" data-action="handover" data-id="${escapeHtml(b.id)}">Iniciar uso</button>` : '';
     const action = display === 'en-uso'
-      ? `<button class="button small primary" type="button" data-action="return" data-id="${escapeHtml(b.id)}">${new Date(b.ends_at) > now ? 'Devolución anticipada' : 'Registrar devolución'}</button>`
-      : `${startButton}<button class="button small ghost-danger" type="button" data-action="cancel" data-id="${escapeHtml(b.id)}">Cancelar</button>`;
+      ? `<button class="button small primary" type="button" aria-label="Registrar devolución · ${actionLabel}" data-action="return" data-id="${escapeHtml(b.id)}">${new Date(b.ends_at) > now ? 'Devolución anticipada' : 'Registrar devolución'}</button>`
+      : `${startButton}<button class="button small ghost-danger" type="button" aria-label="Cancelar reserva · ${actionLabel}" data-action="cancel" data-id="${escapeHtml(b.id)}">Cancelar</button>`;
     const evidence = b.handed_over_at
       ? `<div class="proof-line">✓ Inicio real: ${escapeHtml(formatMadrid(b.handed_over_at))}</div>`
       : display === 'pendiente' ? '<div class="proof-line pending">Sin entrega: pulsa «Iniciar uso»</div>'
@@ -308,7 +354,7 @@ function historyQuery(filters = appliedFilters) {
   const {vehicle:selectedVehicle,seller,from,to}=filters;
   let query = db.from('bookings').select('*', { count: 'exact' });
   if (selectedVehicle) query = query.eq('vehicle_id', selectedVehicle);
-  if (seller) query = query.ilike('seller', '%' + seller.replace(/[%_]/g, '\\$&') + '%');
+  if (seller) query = query.ilike('seller', literalLike(seller));
   if (from) query=query.gte('starts_at',from);
   if (to) query=query.lt('starts_at',to);
   return query;
@@ -317,40 +363,57 @@ function applyHistoryFilters() {
   try { appliedFilters=historyFilters({vehicle:$('historyVehicle').value,seller:$('historySeller').value,from:$('historyFrom').value,to:$('historyTo').value}); historyPage=0; loadHistory(); }
   catch(error) { showMessage(errorText(error)); }
 }
+async function readSnapshots(rows){
+  const found=new Map();
+  for(let i=0;i<rows.length;i+=100){
+    const ids=rows.slice(i,i+100).map(b=>b.id);
+    const {data,error}=await db.from('booking_events').select('booking_id,plate_snapshot,model_snapshot,seller_snapshot').eq('event_type','registered').in('booking_id',ids);
+    if(error)throw error;
+    for(const snapshot of data||[])found.set(snapshot.booking_id,snapshot);
+  }
+  return found;
+}
 async function loadHistory() {
-  const request = ++historyRequest, epoch=sessionEpoch, page=historyPage, filters=appliedFilters;
+  const request = ++historyRequest, epoch=sessionEpoch, filters=appliedFilters;
+  historyValid=false;$('exportHistoryBtn').disabled=true;$('historyPrevBtn').disabled=true;$('historyNextBtn').disabled=true;
+  $('historyCount').textContent='Consultando histórico…';
   try {
-    const { data, count, error } = await historyQuery(filters)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .range(page * HISTORY_PAGE_SIZE, (page + 1) * HISTORY_PAGE_SIZE - 1);
+    const rows = await collectPages(()=>historyQuery(filters),'created_at',false,500,20000);
     if(request!==historyRequest || epoch!==sessionEpoch || !me) return;
-    if (error) throw error;
-    if(page>0 && count<=page*HISTORY_PAGE_SIZE){historyPage=Math.max(0,Math.ceil(count/HISTORY_PAGE_SIZE)-1);return loadHistory();}
-    history = data || [];
-    historyTotal = count || 0;
+    const snapshots=await readSnapshots(rows);
+    if(request!==historyRequest || epoch!==sessionEpoch || !me) return;
+    history=rows;historySnapshots=snapshots;historyTotal=rows.length;historyValid=true;historyChecked=new Date();
+    const now=new Date();historyState=new Map(rows.map(b=>[b.id,stale && b.status==='confirmed'?'Estado operativo no verificado':historyStatus(b,confirmed,now)]));
+    historyPage=Math.min(historyPage,Math.max(0,Math.ceil(historyTotal/HISTORY_PAGE_SIZE)-1));
     renderHistory();
-  } catch (error) { if(request===historyRequest && epoch===sessionEpoch && me){$('historyRows').innerHTML='<tr><td colspan="7" class="empty">No se pudo consultar el histórico. Pulsa Buscar para reintentar.</td></tr>';$('historyCount').textContent='Consulta no verificada';$('historyPrevBtn').disabled=true;$('historyNextBtn').disabled=true;showMessage('Error consultando el histórico: '+errorText(error));} }
+  } catch (error) {
+    if(request!==historyRequest || epoch!==sessionEpoch || !me)return;
+    historyValid=false;historyChecked=null;history=[];historySnapshots=new Map();historyState=new Map();historyTotal=0;
+    $('historyRows').innerHTML='<tr><td colspan="7" class="empty">No se pudo consultar el histórico. Pulsa Buscar para reintentar.</td></tr>';
+    $('historyCount').textContent='Consulta no verificada';$('historyPrevBtn').disabled=true;$('historyNextBtn').disabled=true;$('exportHistoryBtn').disabled=true;
+    showMessage('Error consultando el histórico: '+errorText(error));
+  }
 }
 function renderHistory() {
-  $('historyRows').innerHTML = history.map(b => {
-    const vehicle = vehicles.find(v => v.id === b.vehicle_id);
-    const state = historyStatus(b,confirmed);
+  $('historyRows').innerHTML = history.slice(historyPage*HISTORY_PAGE_SIZE,(historyPage+1)*HISTORY_PAGE_SIZE).map(b => {
+    const identity=snapshotIdentity(b,historySnapshots.get(b.id));
+    const state = historyState.get(b.id)||historyStatus(b,confirmed);
     const evidence = b.handed_over_at
       ? 'Entrega física confirmada'
       : 'Entrega física NO verificada';
-    return '<tr><td>' + escapeHtml(vehicle?.plate || '—') + '</td>'
-      + '<td>' + escapeHtml(b.seller) + '</td>'
+    return '<tr><td>' + escapeHtml(identity.plate) + '<br><small>'+escapeHtml(identity.model)+'</small></td>'
+      + '<td>' + escapeHtml(identity.seller) + '</td>'
       + '<td>' + escapeHtml(formatMadrid(b.starts_at)) + '</td>'
       + '<td>' + (b.handed_over_at ? escapeHtml(formatMadrid(b.handed_over_at)) : 'No consta') + '</td>'
       + '<td>' + escapeHtml(formatMadrid(b.ends_at)) + '</td>'
       + '<td>' + (b.returned_at ? escapeHtml(formatMadrid(b.returned_at)) : '—') + '</td>'
-      + '<td>' + escapeHtml(state) + '<br><small class="muted">' + escapeHtml(evidence)
+      + '<td>' + escapeHtml(state) + '<br><small class="muted">' + escapeHtml(evidence)+'<br>'+escapeHtml(identity.evidence)
       + (b.return_notes ? '<br>Observaciones: ' + escapeHtml(b.return_notes) : '') + '</small></td></tr>';
   }).join('') || '<tr><td colspan="7" class="empty">No hay registros con estos filtros.</td></tr>';
-  $('historyCount').textContent = historyTotal + ' registros · página ' + (historyPage + 1);
+  $('historyCount').textContent = historyTotal + ' registros · página ' + (historyPage + 1)+(historyChecked?' · Consulta '+formatMadrid(historyChecked):'');
   $('historyPrevBtn').disabled = historyPage === 0;
   $('historyNextBtn').disabled = (historyPage + 1) * HISTORY_PAGE_SIZE >= historyTotal;
+  $('exportHistoryBtn').disabled=!historyValid;
 }
 function csvCell(value) {
   let text = String(value ?? '');
@@ -362,27 +425,16 @@ async function exportHistory() {
   const btn = $('exportHistoryBtn'); btn.disabled = true;
   const filters=appliedFilters, epoch=sessionEpoch;
   try {
-    const list = [];
-    let page = 0;
-    while (true) {
-      const { data, error } = await historyQuery(filters)
-        .order('created_at', { ascending: false }).order('id', { ascending: false })
-        .range(page * 500, (page + 1) * 500 - 1);
-      if (epoch!==sessionEpoch || !me) return;
-      if (error) throw error;
-      list.push(...data);
-      if (data.length < 500) break;
-      page++;
-      if (page > 1000) throw new Error('Exportación demasiado grande; limita los filtros.');
-    }
+    if(!historyValid)throw new Error('Actualiza el histórico antes de exportar.');
+    const list=[...history],snapshots=new Map(historySnapshots);
     const header = ['Matricula','Modelo','Vendedor','Inicio previsto Madrid','Fin previsto Madrid',
-      'Entrega fisica confirmada Madrid','Devolucion real Madrid','Estado','Observaciones','ID reserva','Registrada Madrid'];
+      'Entrega fisica confirmada Madrid','Devolucion real Madrid','Estado','Evidencia entrega','Origen identidad','Observaciones','ID reserva','Registrada Madrid'];
     const lines = [header.map(csvCell).join(';')];
     for (const b of list) {
-      const v = vehicles.find(x => x.id === b.vehicle_id);
-      const values = [v?.plate || '',v?.model || '',b.seller,formatMadrid(b.starts_at),formatMadrid(b.ends_at),
+      const identity=snapshotIdentity(b,snapshots.get(b.id));
+      const values = [identity.plate,identity.model,identity.seller,formatMadrid(b.starts_at),formatMadrid(b.ends_at),
         b.handed_over_at ? formatMadrid(b.handed_over_at) : '',b.returned_at ? formatMadrid(b.returned_at) : '',
-        b.status,b.return_notes || '',b.id,formatMadrid(b.created_at)];
+        (historyState.get(b.id)||historyStatus(b,confirmed)),b.handed_over_at?'Entrega física confirmada':'Entrega física NO verificada',identity.evidence,b.return_notes || '',b.id,formatMadrid(b.created_at)];
       lines.push(values.map(csvCell).join(';'));
     }
     const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'});
@@ -390,8 +442,8 @@ async function exportHistory() {
     const a = document.createElement('a'); a.href = url; a.download = 'almoauto-historico-' + new Date().toISOString().slice(0,10) + '.csv';
     a.click(); URL.revokeObjectURL(url);
     showMessage('Exportación generada: ' + list.length + ' registros.', 'success');
-  } catch(error) { showMessage('Error exportando el histórico: ' + errorText(error)); }
-  finally { btn.disabled = false; }
+  } catch(error) { if(epoch===sessionEpoch && me)showMessage('Error exportando el histórico: '+errorText(error)); }
+  finally { if(epoch===sessionEpoch)btn.disabled=!historyValid; }
 }
 async function lookupResponsibility() {
   const epoch=sessionEpoch, request=++lookupRequest;
@@ -425,6 +477,7 @@ async function lookupResponsibility() {
 
 $('loginForm').addEventListener('submit', async e => {
   e.preventDefault();
+  if(authClosing||me)return;
   showMessage('');
   $('loginBtn').disabled = true;
   try {
@@ -519,13 +572,13 @@ $('activeRows').addEventListener('click', async e => {
 });
 
 $('historySearchBtn').addEventListener('click', applyHistoryFilters);
-$('historyVehicle').addEventListener('change', applyHistoryFilters);
+$('historyVehicle').addEventListener('change',()=>{appliedFilters=Object.freeze({...appliedFilters,vehicle:$('historyVehicle').value});historyPage=0;loadHistory();});
 $('historyClearBtn').addEventListener('click', () => {
   $('historyVehicle').value=''; $('historySeller').value='';
   $('historyFrom').value=''; $('historyTo').value=''; applyHistoryFilters();
 });
-$('historyPrevBtn').addEventListener('click', () => { if(historyPage>0) {historyPage--;loadHistory();} });
-$('historyNextBtn').addEventListener('click', () => { if((historyPage+1)*HISTORY_PAGE_SIZE<historyTotal){historyPage++;loadHistory();} });
+$('historyPrevBtn').addEventListener('click', () => { if(historyPage>0) {historyPage--;renderHistory();} });
+$('historyNextBtn').addEventListener('click', () => { if((historyPage+1)*HISTORY_PAGE_SIZE<historyTotal){historyPage++;renderHistory();} });
 $('exportHistoryBtn').addEventListener('click', exportHistory);
 $('lookupBtn').addEventListener('click', lookupResponsibility);
 for (const id of ['lookupVehicle','lookupAt']) $(id).addEventListener('change',()=>{lookupRequest++;$('lookupResult').textContent='Los criterios han cambiado; pulsa Consultar responsable.';});
@@ -543,25 +596,41 @@ $('startsNow').addEventListener('change', () => {
 });
 // Cambio de estado en el instante previsto, sin depender de una acción del usuario.
 setInterval(() => { if (me && !document.hidden) render(); }, 5_000);
-$('logoutBtn').addEventListener('click', async () => {
-  if (refreshTimer) clearInterval(refreshTimer);
-  refreshTimer = null;
-  me = null; sessionEpoch++; historyRequest++;
+function clearSession(){
+  if(refreshTimer)clearInterval(refreshTimer);
+  refreshTimer=null;me=null;sessionEpoch++;historyRequest++;lookupRequest++;
   setLoggedIn(false);
-  vehicles = []; confirmed = []; history = []; historyPage=0;historyTotal=0;
-  fleetMarkupCache = null; activeMarkupCache=null; lastSync=null;dataReady=false;stale=false;actionBusy=false;appliedFilters=historyFilters();
-  for(const id of ['fleetGrid','activeRows','historyRows','alertsList','lookupResult']) $(id).textContent='';
-  for(const id of ['seller','historySeller','historyFrom','historyTo','historyVehicle','lookupVehicle','vehicleId']) $(id).value='';
+  vehicles=[];confirmed=[];history=[];historyPage=0;historyTotal=0;historyValid=false;historyChecked=null;historySnapshots=new Map();historyState=new Map();
+  fleetMarkupCache=null;activeMarkupCache=null;alertsMarkupCache=null;lastSync=null;dataReady=false;stale=false;actionBusy=false;appliedFilters=historyFilters();
+  for(const id of ['fleetGrid','activeRows','historyRows','alertsList','lookupResult','globalMessage','formError','historyCount','updatedAt','userLabel']) $(id).textContent='';
+  for(const id of ['seller','historySeller','historyFrom','historyTo','historyVehicle','lookupVehicle','vehicleId','password','fleetFile']) $(id).value='';
+  for(const id of ['historyVehicle','lookupVehicle','vehicleId']){$(id).innerHTML='';delete $(id).dataset.optionsFingerprint;}
   $('lookupResult').textContent='Selecciona un vehículo y una fecha para consultar los registros.';
-  await db.auth.signOut();
-  setLoggedIn(false);
-  showMessage('Sesión cerrada.', 'success');
+  $('globalMessage').hidden=true;$('formError').hidden=true;
+}
+function handleAuthState(event){
+  if(event==='SIGNED_OUT'){
+    clearSession();
+    if(!authClosing)showMessage('La sesión ha finalizado; vuelve a acceder.','warning');
+  }
+}
+$('logoutBtn').addEventListener('click',async()=>{
+  if(actionBusy||authClosing)return;
+  authClosing=true;clearSession();$('loginBtn').disabled=true;
+  try{const {error}=await db.auth.signOut();if(error)throw error;showMessage('Sesión cerrada.','success');}
+  catch(error){showMessage('Datos locales ocultos. No se pudo confirmar el cierre de sesión; reintenta el acceso o cierra la pestaña.','warning');}
+  finally{authClosing=false;$('loginBtn').disabled=false;$('logoutBtn').disabled=false;}
 });
+$('fleetGrid').addEventListener('error',event=>{
+  const image=event.target;
+  if(image?.tagName==='IMG'){image.hidden=true;image.parentElement.classList.add('is-missing');}
+},true);
 
 async function boot() {
   // El logotipo comercial Ford solo debe mostrarse si TI/Marca del
   // concesionario ha confirmado que su autorización de uso lo cubre.
   $('fordOfficialLogo').hidden = !FORD_LOGO_APPROVED;
+  if(FORD_LOGO_APPROVED)$('fordOfficialLogo').src='https://upload.wikimedia.org/wikipedia/commons/3/3e/Ford_logo_flat.svg';
   $('brandMarkFallback').hidden = FORD_LOGO_APPROVED;
   if (!SUPABASE_URL.startsWith('https://') || SUPABASE_URL.includes('TU-PROYECTO')
       || !SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_')
@@ -571,6 +640,7 @@ async function boot() {
     return;
   }
   db = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+  db.auth.onAuthStateChange(handleAuthState);
   try { await checkStaffAndOpen(); }
   catch (error) { showMessage('No se pudo iniciar la aplicación: ' + errorText(error)); }
 }

@@ -371,3 +371,14 @@ manual en la aplicación conectada a Supabase.
 - v5.1: el resumen de atención diferencia retrasos de usos confirmados, inicios pendientes y turnos bloqueados; tras una escritura se espera una consulta posterior incluso si ya había otra en curso. Los resultados históricos fallidos dejan de mostrarse como vigentes.
 
 - v5.2: importación inicial protegida de clics simultáneos; diferencia 0 (ya inicializada) de 6 (correctamente importada), sin alterar la función SQL.
+
+## v6 — Auditoría Muse
+- Las reservas abiertas se consultan mediante cursor fecha/ID y total exacto, sin truncar 1.000 filas; discrepancias/error mantienen la última vista y bloquean escrituras. El histórico mantiene una consulta completa en memoria con el mismo criterio de paginación y snapshots registrados de matrícula/modelo/vendedor; faltantes explícitos, no inventados. CSV exporta esa consulta verificada. El filtro matrícula no aplica los demás campos aún pendientes. Búsqueda LIKE literal, sensible a acentos (insensible a mayúsculas).
+- Cierre local invalida solicitudes y vacía resultados, opciones y datos sensibles incluso al recibir SIGNED_OUT; se impide cierre voluntario mientras una escritura está en curso. Los fallos del cierre remoto se comunican sin afirmar éxito.
+- Libres ahora incluye reservas futuras; los inventarios inactivos con reservas abiertas se muestran como excepciones para resolución manual. Etiquetas accesibles, encabezados de tabla, alertas estables y textos legibles. No se solicita logotipo Ford hasta aprobación; módulos y CSS versionados, sin handlers inline de imagen. Sin cambio de regla de negocio, esquema o datos.
+
+La flota se refresca automáticamente; el histórico muestra su hora de consulta y se reconstruye al buscar, actualizar manualmente y tras operaciones confirmadas. La navegación y exportación usan esa misma colección con identidad histórica. La consulta en varias páginas detecta discrepancias de conteo y duplicados, pero no es una transacción SQL de snapshot MVCC.
+
+Histórico: se exige acotar consultas de más de 20.000 registros mediante filtros; no se trunca ni se bloquean escrituras por ese límite. Las reservas abiertas no usan ese límite. El filtro por vehículo se refiere a su identidad interna, aunque la matrícula actual haya cambiado.
+
+Si hubo varias páginas, se comprueba además el conteo global final. No se afirma aislamiento transaccional: cambios simultáneos de igual cardinalidad o de campos no necesariamente son detectables por el cliente; el servidor sigue imponiendo las reglas de concurrencia y la vista etiqueta la hora de consulta.

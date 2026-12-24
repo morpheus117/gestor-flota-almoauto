@@ -55,9 +55,9 @@ export function vehicleState(vehicleId, confirmed, now = new Date()) {
 
 // El segundo turno vencido aparece bloqueado, no «en uso».
 // Solo la entrega manual transforma una reserva en uso real.
-export function bookingDisplayState(booking, confirmed, now = new Date()) {
+export function bookingDisplayState(booking, confirmed, now = new Date(), currentState = null) {
   if (booking.status !== 'confirmed') return booking.status;
-  const state = vehicleState(booking.vehicle_id, confirmed, now);
+  const state = currentState || vehicleState(booking.vehicle_id, confirmed, now);
   if (booking.handed_over_at) return state.booking?.id === booking.id ? 'en-uso' : 'bloqueada';
   if (new Date(booking.starts_at) > now) return 'reservada';
   return state.status === 'pendiente' && state.booking?.id === booking.id
@@ -69,11 +69,11 @@ export function conflictWithConfirmed(vehicleId, starts, ends, confirmed) {
     && overlap(starts, ends, b.starts_at, b.ends_at));
 }
 
-export function formatMadrid(instant) {
-  return new Intl.DateTimeFormat('es-ES', {
+const displayFormatter = new Intl.DateTimeFormat('es-ES', {
     timeZone: ZONE, day: '2-digit', month: '2-digit', year: 'numeric',
     hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(new Date(instant));
+  });
+export function formatMadrid(instant) { return displayFormatter.format(new Date(instant));
 }
 
 /**
@@ -102,4 +102,10 @@ export function historyStatus(booking, confirmed, now = new Date()) {
   if (booking.status==='cancelled') return 'Cancelada';
   const state=bookingDisplayState(booking,confirmed,now);
   return ({reservada:'Reservada',pendiente:'Inicio pendiente',bloqueada:'Bloqueada','en-uso':new Date(booking.ends_at)<=now?'En uso · retrasada':'En uso'})[state] || 'Estado no verificado';
+}
+
+// PostgREST filters: literal LIKE escape, including original backslashes.
+export function literalLike(value) { return '%'+String(value).replace(/[\\%_]/g,'\\$&')+'%'; }
+export function snapshotIdentity(booking, snapshot) {
+  return snapshot ? {plate:snapshot.plate_snapshot,model:snapshot.model_snapshot,seller:snapshot.seller_snapshot,evidence:'Datos registrados al crear la reserva'} : {plate:'No consta',model:'No consta',seller:booking.seller,evidence:'Sin snapshot histórico; matrícula/modelo no verificados'};
 }

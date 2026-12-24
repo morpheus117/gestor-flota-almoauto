@@ -25,9 +25,9 @@ test('refresco del reloj no reemplaza filas estables',()=>{
 test('histórico ignora respuesta antigua que llega después de otra consulta',async()=>{
  const h=harness();const pending=[];
  h.context.fakeDB={from(){return {select(){return this},eq(){return this},ilike(){return this},gte(){return this},lt(){return this},order(){return this},range(){return new Promise(resolve=>pending.push(resolve))}}}};
- h.run("db=fakeDB;me={};dataReady=true;");const p1=h.run("loadHistory()");const p2=h.run("loadHistory()");
- pending[1]({data:[],count:7,error:null}); await p2;pending[0]({data:[],count:99,error:null}); await p1;
- assert.equal(h.get('historyCount').textContent,'7 registros · página 1');
+ h.run("db=fakeDB;me={};dataReady=true;readSnapshots=async()=>new Map();");const p1=h.run("loadHistory()");const p2=h.run("loadHistory()");
+ pending[1]({data:[],count:0,error:null}); await p2;pending[0]({data:[],count:99,error:null}); await p1;
+ assert.match(h.get('historyCount').textContent,/^0 registros · página 1 · Consulta /);
 });
 
 test('Los cambios de consulta de incidencia invalidan inmediatamente el resultado previo',()=>{const h=harness();h.get('lookupResult').textContent='Resultado anterior';h.get('lookupAt').listeners.change();assert.match(h.get('lookupResult').textContent,/criterios han cambiado/);});
@@ -48,4 +48,45 @@ test('Importación simultánea no registra otra operación y cero filas no equiv
  h.context.fakeDB={rpc(){calls++;return new Promise(resolve=>release=resolve)}};
  h.run("db=fakeDB;me={};dataReady=true;loadData=async()=>{};");const p=h.run("importVehicles()");await new Promise(r=>setImmediate(r));h.run("render()");assert.equal(h.get('importFleetBtn').disabled,true);await h.run("importVehicles()");assert.equal(calls,1);release({data:0,error:null});await p;
  assert.match(h.get('globalMessage').textContent,/ya estaba inicializada/);assert.doesNotMatch(h.get('globalMessage').textContent,/importado correctamente/);
+});
+
+function bookingRows(count){return Array.from({length:count},(_,i)=>({id:'00000000-0000-0000-0000-'+String(i+1).padStart(12,'0'),status:'confirmed',vehicle_id:'v',seller:'Prueba',starts_at:'2099-12-24T11:00:00Z',ends_at:'2099-12-24T12:00:00Z',created_at:'2026-12-24T10:00:00Z'}))}
+function pagingDB(rows,{failPage=0}={}){let page=0,offset=0;return {from(table){return {select(){return this},eq(){return this},order(){if(table==='vehicles')return Promise.resolve({data:[{id:'v',plate:'DEMO-01',model:'Ford',active:true}],error:null});return this},or(){return this},range(start,end){if(end===0)return Promise.resolve({data:rows.slice(0,1),count:rows.length,error:null});page++;if(page===failPage)return Promise.resolve({data:null,error:new Error('fallo simulado')});const data=rows.slice(offset,offset+end-start+1),count=rows.length-offset;offset+=data.length;return Promise.resolve({data,count,error:null})}}}}}
+test('1001 reservas abiertas se cargan completas; error página 2 conserva la última consulta',async()=>{
+ const h=harness();h.context.fakeDB=pagingDB(bookingRows(1001));h.run("db=fakeDB;me={};loadHistory=async()=>{};");await h.run('loadData(true)');
+ assert.equal(h.run('confirmed.length'),1001);assert.equal(h.run('stale'),false);
+ h.context.fakeDB=pagingDB(bookingRows(1002),{failPage:2});h.run('db=fakeDB');await h.run('loadData(true)');assert.equal(h.run('confirmed.length'),1001);assert.equal(h.run('stale'),true);assert.equal(h.get('bookBtn').disabled,true);
+});
+test('SIGNED_OUT limpia resultados, opciones y credenciales, incluso durante escritura',()=>{
+ const h=harness();h.run("me={display_name:'Prueba'};dataReady=true;vehicles=[{id:'v',plate:'DEMO-01',model:'Ford',active:true}];confirmed=[];render();actionBusy=true;");h.get('seller').value='Persona';h.get('password').value='secret-fixture';h.get('lookupResult').textContent='Prueba';h.run("handleAuthState('SIGNED_OUT')");
+ assert.equal(h.get('dashboard').hidden,true);assert.equal(h.get('userLabel').textContent,'');assert.equal(h.get('seller').value,'');assert.equal(h.get('password').value,'');assert.equal(h.get('historyVehicle').innerHTML,'');assert.equal(h.run('confirmed.length'),0);assert.equal(h.run('me'),null);
+});
+test('Logout no interrumpe RPC crítico; si remoto falla no dice sesión cerrada',async()=>{
+ const h=harness();let calls=0;h.context.fakeDB={auth:{signOut:async()=>{calls++;return {error:new Error('fallo simulado')}}}};h.run('db=fakeDB;me={};actionBusy=true;');
+ await h.get('logoutBtn').listeners.click();assert.equal(calls,0);
+ h.run('actionBusy=false');await h.get('logoutBtn').listeners.click();assert.equal(calls,1);assert.equal(h.get('dashboard').hidden,true);assert.match(h.get('globalMessage').textContent,/No se pudo confirmar/);assert.equal(h.get('loginBtn').disabled,false);
+});
+test('Un snapshot histórico no hereda matrícula/modelo actuales',()=>{
+ const h=harness();h.run("me={};vehicles=[{id:'v',plate:'NUEVA',model:'Modelo actual',active:true}];confirmed=[];history=[{id:'b',vehicle_id:'v',seller:'actual',status:'completed',starts_at:'2026-12-24T10:00:00Z',ends_at:'2026-12-24T11:00:00Z'}];historyTotal=1;historySnapshots=new Map([['b',{plate_snapshot:'VIEJA',model_snapshot:'Modelo histórico',seller_snapshot:'Vendedor histórico'}]]);historyValid=true;renderHistory();");assert.match(h.get('historyRows').innerHTML,/VIEJA/);assert.doesNotMatch(h.get('historyRows').innerHTML,/NUEVA/);h.run('historySnapshots=new Map();renderHistory()');assert.match(h.get('historyRows').innerHTML,/Sin snapshot histórico/);
+});
+test('Libre ahora incluye reserva futura; alerta vehículo inactivo con reserva abierta; no se repiten alertas',()=>{
+ const h=harness();h.run("me={};dataReady=true;vehicles=[{id:'a',plate:'DEMO-01',model:'Ford',active:true},{id:'b',plate:'DEMO-02',model:'Ford',active:false}];confirmed=[{id:'x',vehicle_id:'a',status:'confirmed',seller:'A',starts_at:'2099-12-24T11:00Z',ends_at:'2099-12-24T12:00Z'},{id:'y',vehicle_id:'b',status:'confirmed',seller:'B',starts_at:'2099-12-24T11:00Z',ends_at:'2099-12-24T12:00Z'}];render();");
+ assert.equal(h.get('availableStat').textContent,1);assert.match(h.get('alertsList').innerHTML,/inactivo/);assert.match(h.get('fleetGrid').innerHTML,/Inactiva/);assert.match(h.get('activeRows').innerHTML,/aria-label="Cancelar reserva · DEMO-02 · B"/);
+ let markup=h.get('alertsList').innerHTML,count=0;Object.defineProperty(h.get('alertsList'),'innerHTML',{get(){return markup},set(v){count++;markup=v}});h.run('render()');assert.equal(count,0);
+});
+test('Matrícula no aplica otros filtros pendientes y LIKE escapa barra, porcentaje y guion bajo',()=>{
+ const h=harness();h.run("me={};appliedFilters=historyFilters({seller:'Anterior'});loadHistory=async()=>{};");h.get('historySeller').value='Pendiente';h.get('historyVehicle').value='v';h.get('historyVehicle').listeners.change();assert.equal(h.run('appliedFilters.seller'),'Anterior');assert.equal(h.run('appliedFilters.vehicle'),'v');assert.equal(logic.literalLike('a\\%_'),'%a\\\\\\%\\_%');
+});
+
+test('Cambio de conteo durante cursor y límite histórico se rechazan sin truncar',async()=>{
+ const h=harness();let countCall=0;h.context.rows=bookingRows(1001);h.context.query=()=>({order(){return this},or(){return this},range(){countCall++;return Promise.resolve(countCall===1?{data:h.context.rows.slice(0,500),count:1001,error:null}:{data:h.context.rows.slice(500,1000),count:502,error:null})}});
+ await assert.rejects(h.run("collectPages(query,'starts_at',true,500)"),/cambiaron/);
+ h.context.query=()=>({order(){return this},range(){return Promise.resolve({data:[],count:20001,error:null})}});
+ await assert.rejects(h.run("collectPages(query,'created_at',false,500,20000)"),/supera 20000/);
+});
+test('SIGNED_OUT invalida consulta de reservas en curso y no reconstruye DOM',async()=>{
+ const h=harness(),pending=[];h.context.fakeDB={from(table){return {select(){return this},eq(){return this},order(){if(table==='vehicles')return new Promise(resolve=>pending.push(resolve));return this},range(){return new Promise(resolve=>pending.push(resolve));}}}};
+ h.run("db=fakeDB;me={};loadHistory=async()=>{};");const p=h.run('loadData(true)');h.run("handleAuthState('SIGNED_OUT')");
+ pending[0]({data:[{id:'v',plate:'PRUEBA',model:'Ford',active:true}],error:null});pending[1]({data:bookingRows(1),count:1,error:null});await p;
+ assert.equal(h.get('dashboard').hidden,true);assert.equal(h.run('confirmed.length'),0);assert.doesNotMatch(h.get('fleetGrid').innerHTML,/PRUEBA/);
 });
