@@ -146,9 +146,11 @@ async function checkStaffAndOpen() {
 // La administradora selecciona un archivo local. NO publicamos las matrículas
 // reales en un JSON accesible desde GitHub Pages.
 async function importVehicles() {
+  if(!me || !dataReady || stale || actionBusy || vehicles.length) return;
+  const epoch=sessionEpoch;
   const file = $('fleetFile').files[0];
   if (!file) return showMessage('Selecciona antes un archivo JSON con las seis furgonetas.');
-  $('importFleetBtn').disabled = true;
+  actionBusy=true; render();
   try {
     const parsed = JSON.parse(await file.text());
     if (!Array.isArray(parsed) || parsed.length !== 6) {
@@ -163,13 +165,18 @@ async function importVehicles() {
     }
     if (new Set(cleaned.map(v => v.plate)).size !== 6) throw new Error('Hay matrículas duplicadas.');
     if (!window.confirm('¿Importar estas seis furgonetas? Esta carga inicial solo se hace una vez.')) return;
-    const { error } = await db.rpc('initialize_vehicles', { p_vehicles: cleaned });
+    if(epoch!==sessionEpoch || !me) return;
+    const { data, error } = await db.rpc('initialize_vehicles', { p_vehicles: cleaned });
     if (error) throw error;
+    if(epoch!==sessionEpoch || !me) return;
     await loadData(true);
-    showMessage('Las seis furgonetas se han importado correctamente.', 'success');
+    if(epoch!==sessionEpoch || !me) return;
+    if(data===0) showMessage('La flota ya estaba inicializada. No se han importado vehículos.', 'warning');
+    else if(data===6) showMessage('Las seis furgonetas se han importado correctamente.', 'success');
+    else showMessage('Resultado no esperado de la importación. Comprueba el inventario antes de continuar.');
   } catch (error) {
-    showMessage('No se pudo importar la flota: ' + errorText(error));
-  } finally { $('importFleetBtn').disabled = false; }
+    if(epoch===sessionEpoch && me) showMessage('No se pudo importar la flota: ' + errorText(error));
+  } finally { if(epoch===sessionEpoch){actionBusy=false;if(me)render();} }
 }
 
 async function loadData(silent = false) {

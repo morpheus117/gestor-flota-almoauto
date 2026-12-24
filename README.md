@@ -369,3 +369,5 @@ manual en la aplicación conectada a Supabase.
 - Ajustes responsive y foco visible; no se modifica la base de datos ni los datos históricos.
 
 - v5.1: el resumen de atención diferencia retrasos de usos confirmados, inicios pendientes y turnos bloqueados; tras una escritura se espera una consulta posterior incluso si ya había otra en curso. Los resultados históricos fallidos dejan de mostrarse como vigentes.
+
+- v5.2: importación inicial protegida de clics simultáneos; diferencia 0 (ya inicializada) de 6 (correctamente importada), sin alterar la función SQL.

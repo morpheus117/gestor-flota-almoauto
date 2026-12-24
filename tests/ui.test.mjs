@@ -40,3 +40,12 @@ test('un refresco solicitado tras una mutación espera una lectura posterior',as
  assert.equal(queue.length,2);queue.splice(0,2).forEach(({resolve})=>resolve({data:[],count:0,error:null})); await p1;await p2;assert.equal(finished,true);
 });
 test('Los contadores distinguen las tres alertas de operación',()=>{const h=harness();h.run("me={};dataReady=true;vehicles=[{id:'a',plate:'DEMO-01',model:'Ford',active:true},{id:'b',plate:'DEMO-02',model:'Ford',active:true}];confirmed=[{id:'x',vehicle_id:'a',seller:'Prueba',status:'confirmed',starts_at:'2020-12-24T11:00:00Z',ends_at:'2020-12-24T12:00:00Z',handed_over_at:'2020-12-24T11:10:00Z'},{id:'y',vehicle_id:'a',seller:'Prueba2',status:'confirmed',starts_at:'2020-12-24T12:00:00Z',ends_at:'2020-12-24T13:00:00Z'},{id:'z',vehicle_id:'b',seller:'Prueba3',status:'confirmed',starts_at:'2020-12-24T11:00:00Z',ends_at:'2020-12-24T12:00:00Z'}];render()");assert.equal(h.get('overdueStat').textContent,1);assert.equal(h.get('awaitingStat').textContent,1);assert.equal(h.get('blockedStat').textContent,1);});
+
+test('Importación simultánea no registra otra operación y cero filas no equivale a éxito',async()=>{
+ const h=harness();let release;let calls=0;
+ h.get('fleetFile').files=[{text:async()=>JSON.stringify(Array.from({length:6},(_,i)=>({plate:'DEMO-0'+i,model:'Ford'})))}];
+ h.context.window.confirm=()=>true;
+ h.context.fakeDB={rpc(){calls++;return new Promise(resolve=>release=resolve)}};
+ h.run("db=fakeDB;me={};dataReady=true;loadData=async()=>{};");const p=h.run("importVehicles()");await new Promise(r=>setImmediate(r));h.run("render()");assert.equal(h.get('importFleetBtn').disabled,true);await h.run("importVehicles()");assert.equal(calls,1);release({data:0,error:null});await p;
+ assert.match(h.get('globalMessage').textContent,/ya estaba inicializada/);assert.doesNotMatch(h.get('globalMessage').textContent,/importado correctamente/);
+});
