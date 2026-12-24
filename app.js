@@ -207,12 +207,17 @@ async function collectPages(makeQuery, field, ascending=true, batch=500, limit=I
   let total=null, cursor=null;const rows=[], ids=new Set();
   while(true){
     if(epoch!==sessionEpoch)throw new Error('La sesión cambió durante la consulta.');
-    let query=makeQuery().order(field,{ascending}).order('id',{ascending});
+    let query=makeQuery().order(field,{ascending});
+    if(field!=='id')query=query.order('id',{ascending});
     if(cursor){
       const op=ascending?'gt':'lt';
       // Values come only from typed timestamp/uuid columns of the authorized API.
-      if(!/^[-0-9T:.+Z ]+$/.test(cursor[field]) || !/^[0-9a-f-]{36}$/i.test(cursor.id)) throw new Error('Cursor de consulta inválido.');
-      query=query.or(field+'.'+op+'.'+cursor[field]+',and('+field+'.eq.'+cursor[field]+',id.'+op+'.'+cursor.id+')');
+      if(!/^[0-9a-f-]{36}$/i.test(cursor.id))throw new Error('Cursor de consulta inválido.');
+      if(field==='id')query=ascending?query.gt('id',cursor.id):query.lt('id',cursor.id);
+      else{
+        if(!/^[-0-9T:.+Z ]+$/.test(cursor[field]))throw new Error('Cursor de consulta inválido.');
+        query=query.or(field+'.'+op+'.'+cursor[field]+',and('+field+'.eq.'+cursor[field]+',id.'+op+'.'+cursor.id+')');
+      }
     }
     const response=await query.range(0,batch-1);
     if(epoch!==sessionEpoch)throw new Error('La sesión cambió durante la consulta.');
@@ -238,12 +243,11 @@ async function loadData(silent = false, refreshHistory=true) {
   loading = true;
   try {
     const [fleetResponse, openResponse] = await Promise.all([
-      db.from('vehicles').select('id,plate,model,active').order('plate', { ascending: true }),
+      collectPages(()=>db.from('vehicles').select('id,plate,model,active',{count:'exact'}),'id',true,500),
       collectPages(()=>db.from('bookings').select('*',{count:'exact'}).eq('status','confirmed'),'starts_at',true,500),
     ]);
     if (epoch !== sessionEpoch || !me) return;
-    verifyResponse(fleetResponse);
-    vehicles = fleetResponse.data;
+    vehicles = fleetResponse.sort((x,y)=>String(x.plate).localeCompare(String(y.plate),'es'));
     confirmed = openResponse;
     lastSync = new Date(); dataReady = true; stale = false;
     if(!silent || !capsChecked)await checkAdminCapabilities(epoch);
@@ -456,8 +460,9 @@ function downloadBackup(csv,at){
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});
   const url=URL.createObjectURL(blob);
   try{
-    const link=document.createElement('a');link.href=url;link.download='almoauto-respaldo-historico-'+at.replace(/[^0-9]/g,'').slice(0,14)+'.csv';link.click();
-  }finally{URL.revokeObjectURL(url);}
+    const link=document.createElement('a');link.href=url;link.download='almoauto-respaldo-historico-'+at.replace(/[^0-9]/g,'').slice(0,14)+'.csv';link.hidden=true;document.body.appendChild(link);
+    try{link.click();}finally{link.remove();}
+  }finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
 $('backupBtn').addEventListener('click',async()=>{
   if(!adminReady('purge'))return;

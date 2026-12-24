@@ -76,7 +76,7 @@
 
 
       <section class="section-block" aria-labelledby="inventoryTitle">
-        <div class="section-head"><div><h2 id="inventoryTitle">Gestionar inventario</h2><p class="muted">Añade vehículos, edita matrícula/modelo, retira o reactiva. Retirar mantiene el histórico y no permite nuevas reservas.</p></div></div>
+        <div class="section-head"><div><h2 id="inventoryTitle">Gestionar inventario</h2><p class="muted">Añade vehículos, edita matrícula/modelo, retira o reactiva. Retirar (eliminar de la flota activa) mantiene el histórico y no permite nuevas reservas.</p></div></div>
         <div class="panel">
           <p id="inventoryFeatureState" role="status" class="fineprint">Comprobando disponibilidad de la función…</p>
           <div id="inventoryControls" hidden>
@@ -176,13 +176,13 @@
             <label for="purgePhrase">2. Escribe BORRAR HISTÓRICO para continuar</label>
             <input id="purgePhrase" type="text" autocomplete="off" disabled>
             <button type="button" id="purgeBtn" class="button ghost-danger" disabled>3. Borrar histórico cerrado</button>
-            <p class="fineprint">El CSV contiene datos internos: guárdalo de forma segura conforme a las políticas del concesionario. Si el histórico cambia, vuelve a generar la copia.</p>
+            <p class="fineprint">El CSV contiene datos internos: guárdalo de forma segura conforme a las políticas del concesionario. Si el histórico cambia, vuelve a generar la copia. Si supera los límites de respaldo (10.000 cerradas, 40.000 eventos o 10 MB), no se trunca ni se permite borrar; solicita un respaldo integral por procedimiento específico.</p>
           </div>
         </div>
       </section>
     </div>
   </main>
   <footer class="wrap footer">Gestor de Flota Almoauto · Herramienta interna, no oficial de Ford Motor Company.</footer>
-  <script type="module" src="./app.js?v=7"></script>
+  <script type="module" src="./app.js?v=7.1"></script>
 </body>
 </html>

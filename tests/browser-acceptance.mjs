@@ -40,7 +40,7 @@ function query(table){
     return data};
   const q={select(){return q},eq(k,v){filters.push(r=>r[k]===v);return q},
     ilike(k,v){filters.push(r=>r[k].toLowerCase().includes(v.slice(1,-1).toLowerCase()));return q},
-    gte(k,v){filters.push(r=>r[k]>=v);return q},lt(k,v){filters.push(r=>r[k]<v);return q},
+    gte(k,v){filters.push(r=>r[k]>=v);return q},gt(k,v){filters.push(r=>r[k]>v);return q},lt(k,v){filters.push(r=>r[k]<v);return q},
     in(k,v){filters.push(r=>v.includes(r[k]));return q},
     order(k,o){sort.push([k,o.ascending]);return q},
     range(a,b){range=[a,b];return q},

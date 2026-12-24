@@ -34,7 +34,7 @@ test('Los cambios de consulta de incidencia invalidan inmediatamente el resultad
 
 test('un refresco solicitado tras una mutación espera una lectura posterior',async()=>{
  const h=harness();const queue=[];
- h.context.fakeDB={from(table){return {select(){return this},eq(){return this},order(){if(table==='vehicles')return new Promise(resolve=>queue.push({table,resolve}));return this},range(){if(table==='bookings')return new Promise(resolve=>queue.push({table,resolve}));}}}};
+ h.context.fakeDB={from(table){return {select(){return this},eq(){return this},order(){return this},range(){return new Promise(resolve=>queue.push({table,resolve}));}}}};
  h.run("db=fakeDB;me={};loadHistory=async()=>{};");const p1=h.run("loadData(true)");let finished=false;const p2=h.run("loadData(true)").then(()=>{finished=true});
  queue.splice(0,2).forEach(({resolve})=>resolve({data:[],count:0,error:null}));await new Promise(r=>setImmediate(r));assert.equal(finished,false);
  assert.equal(queue.length,2);queue.splice(0,2).forEach(({resolve})=>resolve({data:[],count:0,error:null})); await p1;await p2;assert.equal(finished,true);
@@ -51,7 +51,7 @@ test('Importación simultánea no registra otra operación y cero filas no equiv
 });
 
 function bookingRows(count){return Array.from({length:count},(_,i)=>({id:'00000000-0000-0000-0000-'+String(i+1).padStart(12,'0'),status:'confirmed',vehicle_id:'v',seller:'Prueba',starts_at:'2099-12-24T11:00:00Z',ends_at:'2099-12-24T12:00:00Z',created_at:'2026-12-24T10:00:00Z'}))}
-function pagingDB(rows,{failPage=0}={}){let page=0,offset=0;return {from(table){return {select(){return this},eq(){return this},order(){if(table==='vehicles')return Promise.resolve({data:[{id:'v',plate:'DEMO-01',model:'Ford',active:true}],error:null});return this},or(){return this},range(start,end){if(end===0)return Promise.resolve({data:rows.slice(0,1),count:rows.length,error:null});page++;if(page===failPage)return Promise.resolve({data:null,error:new Error('fallo simulado')});const data=rows.slice(offset,offset+end-start+1),count=rows.length-offset;offset+=data.length;return Promise.resolve({data,count,error:null})}}}}}
+function pagingDB(rows,{failPage=0}={}){let page=0,offset=0;return {from(table){return {select(){return this},eq(){return this},order(){return this},or(){return this},range(start,end){if(table==='vehicles')return Promise.resolve({data:[{id:'v',plate:'DEMO-01',model:'Ford',active:true}],count:1,error:null});if(end===0)return Promise.resolve({data:rows.slice(0,1),count:rows.length,error:null});page++;if(page===failPage)return Promise.resolve({data:null,error:new Error('fallo simulado')});const data=rows.slice(offset,offset+end-start+1),count=rows.length-offset;offset+=data.length;return Promise.resolve({data,count,error:null})}}}}}
 test('1001 reservas abiertas se cargan completas; error página 2 conserva la última consulta',async()=>{
  const h=harness();h.context.fakeDB=pagingDB(bookingRows(1001));h.run("db=fakeDB;me={};loadHistory=async()=>{};");await h.run('loadData(true)');
  assert.equal(h.run('confirmed.length'),1001);assert.equal(h.run('stale'),false);
@@ -85,15 +85,15 @@ test('Cambio de conteo durante cursor y límite histórico se rechazan sin trunc
  await assert.rejects(h.run("collectPages(query,'created_at',false,500,20000)"),/supera 20000/);
 });
 test('SIGNED_OUT invalida consulta de reservas en curso y no reconstruye DOM',async()=>{
- const h=harness(),pending=[];h.context.fakeDB={from(table){return {select(){return this},eq(){return this},order(){if(table==='vehicles')return new Promise(resolve=>pending.push(resolve));return this},range(){return new Promise(resolve=>pending.push(resolve));}}}};
+ const h=harness(),pending=[];h.context.fakeDB={from(table){return {select(){return this},eq(){return this},order(){return this},range(){return new Promise(resolve=>pending.push(resolve));}}}};
  h.run("db=fakeDB;me={};loadHistory=async()=>{};");const p=h.run('loadData(true)');h.run("handleAuthState('SIGNED_OUT')");
- pending[0]({data:[{id:'v',plate:'PRUEBA',model:'Ford',active:true}],error:null});pending[1]({data:bookingRows(1),count:1,error:null});await p;
+ pending[0]({data:[{id:'v',plate:'PRUEBA',model:'Ford',active:true}],count:1,error:null});pending[1]({data:bookingRows(1),count:1,error:null});await p;
  assert.equal(h.get('dashboard').hidden,true);assert.equal(h.run('confirmed.length'),0);assert.doesNotMatch(h.get('fleetGrid').innerHTML,/PRUEBA/);
 });
 
 test('HTTP 401 invalida el DOM; fallo de red conserva sesión y advierte datos obsoletos',async()=>{
  const h=harness();let response={data:null,error:new Error('fallo de red'),status:0};
- h.context.fakeDB={from(table){return {select(){return this},eq(){return this},order(){if(table==='vehicles')return Promise.resolve({data:[],error:null});return this},range(){return Promise.resolve(response)}}}};
+ h.context.fakeDB={from(table){return {select(){return this},eq(){return this},order(){return this},range(){if(table==='vehicles')return Promise.resolve({data:[],count:0,error:null});return Promise.resolve(response)}}}};
  h.run("db=fakeDB;me={};dataReady=true;confirmed=[];loadHistory=async()=>{};");await h.run('loadData(true)');assert.notEqual(h.run('me'),null);assert.equal(h.run('stale'),true);
  response={data:null,error:{message:'JWT expired'},status:401};await h.run('loadData(true)');assert.equal(h.run('me'),null);assert.equal(h.get('dashboard').hidden,true);assert.match(h.get('globalMessage').textContent,/sesión ya no es válida/);
 });
@@ -163,3 +163,11 @@ test('Payload incompleto, eventos huérfanos o reservas abiertas no generan copi
 });
 
 test('Los IDs bigint de eventos deben ser texto decimal o entero seguro',()=>{let b=fakeBackup();b.events[0].id='90071992547409931234';assert.match(logic.closedHistoryCsv(b),/90071992547409931234/);b.events[0].id=Number.MAX_SAFE_INTEGER+10;assert.throws(()=>logic.closedHistoryCsv(b),/incongruentes/);});
+
+test('Inventario UUID pagina 1001 unidades, verifica total y conserva datos si falla la segunda página',async()=>{
+ const h=harness();let fail=false;
+ const rows=bookingRows(1001).map((b,i)=>({id:b.id,plate:'DEMO-'+String(1001-i).padStart(4,'0'),model:'Ford',active:true}));
+ h.context.fakeDB={from(table){let cursor=null;return {select(){return this},eq(){return this},order(){return this},gt(k,id){assert.equal(k,'id');cursor=id;return this},range(start,end){if(table==='bookings')return Promise.resolve({data:[],count:0,error:null});if(fail&&cursor)return Promise.resolve({error:{message:'Error página 2'}});const remaining=rows.filter(v=>!cursor||v.id>cursor);return Promise.resolve({data:remaining.slice(0,end+1),count:remaining.length,error:null});}}},rpc:async()=>({data:{version:7,inventory_management:true,closed_history_purge:true},error:null})};
+ h.run("db=fakeDB;me={};loadHistory=async()=>{};");await h.run('loadData(true)');assert.equal(h.run('vehicles.length'),1001);assert.equal(h.run('vehicles[0].plate'),'DEMO-0001');assert.equal(h.run('stale'),false);
+ fail=true;await h.run('loadData(true)');assert.equal(h.run('vehicles.length'),1001);assert.equal(h.run('stale'),true);assert.equal(h.get('inventorySaveBtn').disabled,true);
+});
