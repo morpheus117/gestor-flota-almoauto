@@ -25,6 +25,12 @@ let historyValid = false;
 let historyChecked = null;
 let historyState = new Map();
 let authClosing = false;
+const LOGIN_GUARD='almoauto-explicit-login-required';
+function requireExplicitLogin(on=true){try{if(on)sessionStorage.setItem(LOGIN_GUARD,'1');else sessionStorage.removeItem(LOGIN_GUARD);}catch{}}
+function explicitLoginRequired(){try{return sessionStorage.getItem(LOGIN_GUARD)==='1';}catch{return false;}}
+function authFailure(error){return Number(error?.status)===401 || ['PGRST301','PGRST302'].includes(error?.code) || /\bJWT (?:expired|is expired)\b|\btoken has expired\b/i.test(error?.message||'');}
+function verifyResponse(response){if(response.error){if(response.status===401)throw Object.assign(new Error(response.error.message||'Sesión no válida'),response.error,{status:401});throw response.error;}return response;}
+function invalidateAuth(error,epoch){if(epoch===sessionEpoch && authFailure(error)){requireExplicitLogin();clearSession();showMessage('La sesión ya no es válida; vuelve a acceder.','warning');return true;}return false;}
 let activeMarkupCache = null;
 let lastSync = null;
 let dataReady = false;
@@ -125,19 +131,20 @@ function defaultDates() {
   $('endsAt').value = madridLocal(end);
 }
 
-async function checkStaffAndOpen() {
+async function checkStaffAndOpen(interactive=false) {
   const epoch=sessionEpoch;
-  if(authClosing) return;
+  if(authClosing || (!interactive && explicitLoginRequired())){setLoggedIn(false);return;}
   const { data: sessionData, error: sessionError } = await db.auth.getUser();
   if(epoch!==sessionEpoch || authClosing) return;
   if (sessionError || !sessionData.user) {
+    if(invalidateAuth(sessionError,epoch))return;
     clearSession();
     return;
   }
-  const { data: staff, error: staffError } = await db.from('staff')
-    .select('id,display_name').eq('id', sessionData.user.id).maybeSingle();
-  if(epoch!==sessionEpoch || authClosing) return;
-  if (staffError) throw staffError;
+  const staffResponse=await db.from('staff').select('id,display_name').eq('id',sessionData.user.id).maybeSingle();
+  if(epoch!==sessionEpoch || authClosing)return;
+  let staff;
+  try{staff=verifyResponse(staffResponse).data;}catch(error){if(invalidateAuth(error,epoch))return;throw error;}
   if (!staff) {
     await db.auth.signOut();
     setLoggedIn(false);
@@ -145,6 +152,7 @@ async function checkStaffAndOpen() {
     return;
   }
   me = staff;
+  requireExplicitLogin(false);
   sessionEpoch++;
   setLoggedIn(true);
   defaultDates();
@@ -177,8 +185,8 @@ async function importVehicles() {
     if (new Set(cleaned.map(v => v.plate)).size !== 6) throw new Error('Hay matrículas duplicadas.');
     if (!window.confirm('¿Importar estas seis furgonetas? Esta carga inicial solo se hace una vez.')) return;
     if(epoch!==sessionEpoch || !me) return;
-    const { data, error } = await db.rpc('initialize_vehicles', { p_vehicles: cleaned });
-    if (error) throw error;
+    const response=await db.rpc('initialize_vehicles',{p_vehicles:cleaned});
+    const {data}=verifyResponse(response);
     if(epoch!==sessionEpoch || !me) return;
     await loadData(true);
     if(epoch!==sessionEpoch || !me) return;
@@ -186,15 +194,17 @@ async function importVehicles() {
     else if(data===6) showMessage('Las seis furgonetas se han importado correctamente.', 'success');
     else showMessage('Resultado no esperado de la importación. Comprueba el inventario antes de continuar.');
   } catch (error) {
-    if(epoch===sessionEpoch && me) showMessage('No se pudo importar la flota: ' + errorText(error));
+    if(epoch===sessionEpoch && me && !invalidateAuth(error,epoch)) showMessage('No se pudo importar la flota: ' + errorText(error));
   } finally { if(epoch===sessionEpoch){actionBusy=false;if(me)render();} }
 }
 
 // Keyset order and exact count: never silently accept truncated or duplicate pages.
 // Concurrent changes that alter membership/count abort the snapshot.
 async function collectPages(makeQuery, field, ascending=true, batch=500, limit=Infinity) {
+  const epoch=sessionEpoch;
   let total=null, cursor=null;const rows=[], ids=new Set();
   while(true){
+    if(epoch!==sessionEpoch)throw new Error('La sesión cambió durante la consulta.');
     let query=makeQuery().order(field,{ascending}).order('id',{ascending});
     if(cursor){
       const op=ascending?'gt':'lt';
@@ -202,15 +212,16 @@ async function collectPages(makeQuery, field, ascending=true, batch=500, limit=I
       if(!/^[-0-9T:.+Z ]+$/.test(cursor[field]) || !/^[0-9a-f-]{36}$/i.test(cursor.id)) throw new Error('Cursor de consulta inválido.');
       query=query.or(field+'.'+op+'.'+cursor[field]+',and('+field+'.eq.'+cursor[field]+',id.'+op+'.'+cursor.id+')');
     }
-    const {data,count,error}=await query.range(0,batch-1);
-    if(error) throw error;
+    const response=await query.range(0,batch-1);
+    if(epoch!==sessionEpoch)throw new Error('La sesión cambió durante la consulta.');
+    const {data,count}=verifyResponse(response);
     if(!Array.isArray(data)||!Number.isInteger(count)) throw new Error('No se pudo verificar el total de registros.');
     if(total===null){total=count;if(total>limit)throw new Error('El histórico supera '+limit+' registros. Aplica filtros de matrícula o fechas para acotar la consulta; no se ha truncado.');}
     // PostgREST count after applying cursor reflects remaining rows.
     if(count!==total-rows.length) throw new Error('Los registros cambiaron durante la consulta; vuelve a actualizar.');
     for(const row of data){if(ids.has(row.id))throw new Error('Registros duplicados durante consulta.');ids.add(row.id);rows.push(row);}
     if(rows.length===total){
-      if(cursor){const final=await makeQuery().range(0,0);if(final.error)throw final.error;if(final.count!==total)throw new Error('El total de registros cambió durante la consulta; vuelve a actualizar.');}
+      if(cursor){const final=await makeQuery().range(0,0);if(epoch!==sessionEpoch)throw new Error('La sesión cambió durante la consulta.');verifyResponse(final);if(final.count!==total)throw new Error('El total de registros cambió durante la consulta; vuelve a actualizar.');}
       return rows;
     }
     if(!data.length || rows.length>total)throw new Error('Consulta incompleta; vuelve a actualizar.');
@@ -229,7 +240,7 @@ async function loadData(silent = false, refreshHistory=true) {
       collectPages(()=>db.from('bookings').select('*',{count:'exact'}).eq('status','confirmed'),'starts_at',true,500),
     ]);
     if (epoch !== sessionEpoch || !me) return;
-    if(fleetResponse.error) throw fleetResponse.error;
+    verifyResponse(fleetResponse);
     vehicles = fleetResponse.data;
     confirmed = openResponse;
     lastSync = new Date(); dataReady = true; stale = false;
@@ -237,6 +248,7 @@ async function loadData(silent = false, refreshHistory=true) {
     if(refreshHistory)await loadHistory();
   } catch (error) {
     if (epoch !== sessionEpoch || !me) return;
+    if(invalidateAuth(error,epoch))return;
     stale = true;
     render();
     if (!silent) showMessage('Error al actualizar: ' + errorText(error));
@@ -328,7 +340,7 @@ function render() {
     const startButton = display === 'pendiente'
       ? `<button class="button small primary" type="button" aria-label="Iniciar uso · ${actionLabel}" data-action="handover" data-id="${escapeHtml(b.id)}">Iniciar uso</button>` : '';
     const action = display === 'en-uso'
-      ? `<button class="button small primary" type="button" aria-label="Registrar devolución · ${actionLabel}" data-action="return" data-id="${escapeHtml(b.id)}">${new Date(b.ends_at) > now ? 'Devolución anticipada' : 'Registrar devolución'}</button>`
+      ? `<button class="button small primary" type="button" aria-label="${new Date(b.ends_at)>now?'Devolución anticipada':'Registrar devolución'} · ${actionLabel}" data-action="return" data-id="${escapeHtml(b.id)}">${new Date(b.ends_at) > now ? 'Devolución anticipada' : 'Registrar devolución'}</button>`
       : `${startButton}<button class="button small ghost-danger" type="button" aria-label="Cancelar reserva · ${actionLabel}" data-action="cancel" data-id="${escapeHtml(b.id)}">Cancelar</button>`;
     const evidence = b.handed_over_at
       ? `<div class="proof-line">✓ Inicio real: ${escapeHtml(formatMadrid(b.handed_over_at))}</div>`
@@ -364,11 +376,14 @@ function applyHistoryFilters() {
   catch(error) { showMessage(errorText(error)); }
 }
 async function readSnapshots(rows){
+  const epoch=sessionEpoch;
   const found=new Map();
   for(let i=0;i<rows.length;i+=100){
+    if(epoch!==sessionEpoch)throw new Error('La sesión cambió durante la consulta.');
     const ids=rows.slice(i,i+100).map(b=>b.id);
-    const {data,error}=await db.from('booking_events').select('booking_id,plate_snapshot,model_snapshot,seller_snapshot').eq('event_type','registered').in('booking_id',ids);
-    if(error)throw error;
+    const response=await db.from('booking_events').select('booking_id,plate_snapshot,model_snapshot,seller_snapshot').eq('event_type','registered').in('booking_id',ids);
+    if(epoch!==sessionEpoch)throw new Error('La sesión cambió durante la consulta.');
+    const {data}=verifyResponse(response);
     for(const snapshot of data||[])found.set(snapshot.booking_id,snapshot);
   }
   return found;
@@ -377,6 +392,7 @@ async function loadHistory() {
   const request = ++historyRequest, epoch=sessionEpoch, filters=appliedFilters;
   historyValid=false;$('exportHistoryBtn').disabled=true;$('historyPrevBtn').disabled=true;$('historyNextBtn').disabled=true;
   $('historyCount').textContent='Consultando histórico…';
+  $('historyRows').innerHTML='<tr><td colspan="7" class="empty">Consultando los filtros aplicados…</td></tr>';
   try {
     const rows = await collectPages(()=>historyQuery(filters),'created_at',false,500,20000);
     if(request!==historyRequest || epoch!==sessionEpoch || !me) return;
@@ -388,6 +404,7 @@ async function loadHistory() {
     renderHistory();
   } catch (error) {
     if(request!==historyRequest || epoch!==sessionEpoch || !me)return;
+    if(invalidateAuth(error,epoch))return;
     historyValid=false;historyChecked=null;history=[];historySnapshots=new Map();historyState=new Map();historyTotal=0;
     $('historyRows').innerHTML='<tr><td colspan="7" class="empty">No se pudo consultar el histórico. Pulsa Buscar para reintentar.</td></tr>';
     $('historyCount').textContent='Consulta no verificada';$('historyPrevBtn').disabled=true;$('historyNextBtn').disabled=true;$('exportHistoryBtn').disabled=true;
@@ -453,11 +470,11 @@ async function lookupResponsibility() {
   if (!vehicle || !local) { $('lookupResult').textContent='Selecciona una furgoneta y un momento.'; return; }
   $('lookupBtn').disabled = true;
   try {
-    const {data, error} = await db.rpc('lookup_vehicle_usage', {
+    const response = await db.rpc('lookup_vehicle_usage', {
       p_vehicle_id:vehicle, p_at:madridToISOString(local),
     });
     if (epoch!==sessionEpoch || request!==lookupRequest || !me) return;
-    if (error) throw error;
+    const {data}=verifyResponse(response);
     if (vehicle!==$('lookupVehicle').value || local!==$('lookupAt').value) { $('lookupResult').textContent='Los criterios han cambiado; pulsa Consultar responsable.'; return; }
     if (!data?.length) {
       $('lookupResult').textContent='Sin utilización o reserva coincidente registrada para ese instante.';
@@ -471,8 +488,8 @@ async function lookupResponsibility() {
         + ' · Entrega confirmada: ' + (b.handed_over_at ? escapeHtml(formatMadrid(b.handed_over_at)) : 'No consta')
         + ' · Devolución: ' + (b.returned_at ? escapeHtml(formatMadrid(b.returned_at)) : b.handed_over_at ? 'Pendiente' : 'Sin entrega confirmada') + '</p></div>';
     }).join('');
-  } catch(error) { if(epoch===sessionEpoch && request===lookupRequest && me) $('lookupResult').textContent='No se pudo consultar: '+errorText(error); }
-  finally { $('lookupBtn').disabled = false; }
+  } catch(error) { if(epoch===sessionEpoch && request===lookupRequest && me && !invalidateAuth(error,epoch)) $('lookupResult').textContent='No se pudo consultar: '+errorText(error); }
+  finally { if(epoch===sessionEpoch && request===lookupRequest)$('lookupBtn').disabled=false; }
 }
 
 $('loginForm').addEventListener('submit', async e => {
@@ -486,7 +503,7 @@ $('loginForm').addEventListener('submit', async e => {
     });
     if (error) throw error;
     $('password').value = '';
-    await checkStaffAndOpen();
+    await checkStaffAndOpen(true);
   } catch (error) { showMessage('No se pudo acceder: ' + errorText(error)); }
   finally { $('loginBtn').disabled = false; }
 });
@@ -513,10 +530,10 @@ $('bookingForm').addEventListener('submit', async e => {
   const epoch=sessionEpoch;
   actionBusy=true; render();
   try {
-    const { error } = await db.rpc('create_booking', {
+    const response = await db.rpc('create_booking', {
       p_vehicle_id: vehicleId, p_seller: seller, p_starts_at: startsAt, p_ends_at: endsAt,
     });
-    if (error) throw error;
+    verifyResponse(response);
     if(epoch!==sessionEpoch || !me) return;
     formError('');
     $('seller').value = '';
@@ -528,7 +545,7 @@ $('bookingForm').addEventListener('submit', async e => {
     if(epoch!==sessionEpoch || !me) return;
     showMessage('Reserva registrada, pero NO iniciada. Para entregar la furgoneta, pulsa «Iniciar uso» en la tabla de reservas.', 'success');
   } catch (error) {
-    if(epoch===sessionEpoch && me){formError(errorText(error));await loadData(true);}
+    if(epoch===sessionEpoch && me && !invalidateAuth(error,epoch)){formError(errorText(error));await loadData(true);}
   } finally { if(epoch===sessionEpoch){actionBusy=false;if(me) render();} }
 });
 
@@ -559,15 +576,15 @@ $('activeRows').addEventListener('click', async e => {
       : action === 'handover'
         ? db.rpc('register_handover', {p_booking_id: booking.id})
         : db.rpc('cancel_booking', {p_booking_id: booking.id});
-    const { error } = await request;
-    if (error) throw error;
+    const response = await request;
+    verifyResponse(response);
     if(epoch!==sessionEpoch || !me) return;
     await loadData(true);
     if(epoch!==sessionEpoch || !me) return;
     showMessage(action === 'return' ? 'Devolución física registrada con hora real (incluso anticipada).'
       : action === 'handover' ? 'Uso iniciado manualmente: entrega registrada con hora real.'
       : 'Reserva cancelada y conservada en histórico.', 'success');
-  } catch (error) { if(epoch===sessionEpoch && me){showMessage(errorText(error));await loadData(true);} }
+  } catch (error) { if(epoch===sessionEpoch && me && !invalidateAuth(error,epoch)){showMessage(errorText(error));await loadData(true);} }
   finally { if(epoch===sessionEpoch){actionBusy=false;if(me) render();} }
 });
 
@@ -581,7 +598,7 @@ $('historyPrevBtn').addEventListener('click', () => { if(historyPage>0) {history
 $('historyNextBtn').addEventListener('click', () => { if((historyPage+1)*HISTORY_PAGE_SIZE<historyTotal){historyPage++;renderHistory();} });
 $('exportHistoryBtn').addEventListener('click', exportHistory);
 $('lookupBtn').addEventListener('click', lookupResponsibility);
-for (const id of ['lookupVehicle','lookupAt']) $(id).addEventListener('change',()=>{lookupRequest++;$('lookupResult').textContent='Los criterios han cambiado; pulsa Consultar responsable.';});
+for (const id of ['lookupVehicle','lookupAt']) $(id).addEventListener('change',()=>{lookupRequest++;$('lookupBtn').disabled=false;$('lookupResult').textContent='Los criterios han cambiado; pulsa Consultar responsable.';});
 $('lookupAt').value = madridLocal(new Date());
 $('refreshBtn').addEventListener('click', () => loadData());
 $('importFleetBtn').addEventListener('click', importVehicles);
@@ -610,13 +627,13 @@ function clearSession(){
 }
 function handleAuthState(event){
   if(event==='SIGNED_OUT'){
-    clearSession();
+    requireExplicitLogin();clearSession();
     if(!authClosing)showMessage('La sesión ha finalizado; vuelve a acceder.','warning');
   }
 }
 $('logoutBtn').addEventListener('click',async()=>{
   if(actionBusy||authClosing)return;
-  authClosing=true;clearSession();$('loginBtn').disabled=true;
+  authClosing=true;requireExplicitLogin();clearSession();$('loginBtn').disabled=true;
   try{const {error}=await db.auth.signOut();if(error)throw error;showMessage('Sesión cerrada.','success');}
   catch(error){showMessage('Datos locales ocultos. No se pudo confirmar el cierre de sesión; reintenta el acceso o cierra la pestaña.','warning');}
   finally{authClosing=false;$('loginBtn').disabled=false;$('logoutBtn').disabled=false;}

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import * as logic from '../logic.mjs';
 function harness(){
  const elements=new Map();const get=id=>{if(!elements.has(id))elements.set(id,{value:'',checked:false,hidden:false,textContent:'',disabled:false,innerHTML:'',dataset:{},children:[],listeners:{},querySelectorAll:()=>[],addEventListener(e,fn){this.listeners[e]=fn;}});return elements.get(id)};
- const context=vm.createContext({...logic,document:{getElementById:get,hidden:false},window:{scrollTo(){},confirm(){return false}},setInterval(){},clearInterval(){},console});
+ const storage=new Map();const context=vm.createContext({...logic,sessionStorage:{setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k)||null,removeItem:k=>storage.delete(k)},document:{getElementById:get,hidden:false},window:{scrollTo(){},confirm(){return false}},setInterval(){},clearInterval(){},console});
  const source=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8').replace(/^import .*;$/gm,'').replace(/\nboot\(\);\s*$/,'');
  vm.runInContext(source,context);return {get,context,run:code=>vm.runInContext(code,context)};
 }
@@ -89,4 +89,21 @@ test('SIGNED_OUT invalida consulta de reservas en curso y no reconstruye DOM',as
  h.run("db=fakeDB;me={};loadHistory=async()=>{};");const p=h.run('loadData(true)');h.run("handleAuthState('SIGNED_OUT')");
  pending[0]({data:[{id:'v',plate:'PRUEBA',model:'Ford',active:true}],error:null});pending[1]({data:bookingRows(1),count:1,error:null});await p;
  assert.equal(h.get('dashboard').hidden,true);assert.equal(h.run('confirmed.length'),0);assert.doesNotMatch(h.get('fleetGrid').innerHTML,/PRUEBA/);
+});
+
+test('HTTP 401 invalida el DOM; fallo de red conserva sesión y advierte datos obsoletos',async()=>{
+ const h=harness();let response={data:null,error:new Error('fallo de red'),status:0};
+ h.context.fakeDB={from(table){return {select(){return this},eq(){return this},order(){if(table==='vehicles')return Promise.resolve({data:[],error:null});return this},range(){return Promise.resolve(response)}}}};
+ h.run("db=fakeDB;me={};dataReady=true;confirmed=[];loadHistory=async()=>{};");await h.run('loadData(true)');assert.notEqual(h.run('me'),null);assert.equal(h.run('stale'),true);
+ response={data:null,error:{message:'JWT expired'},status:401};await h.run('loadData(true)');assert.equal(h.run('me'),null);assert.equal(h.get('dashboard').hidden,true);assert.match(h.get('globalMessage').textContent,/sesión ya no es válida/);
+});
+test('Cierre remoto fallido bloquea reapertura automática; sesión puede abrirse por login voluntario',async()=>{
+ const h=harness();let calls=0;h.context.fakeDB={auth:{signOut:async()=>({error:new Error('red')}),getUser:async()=>{calls++;return {data:{user:{id:'u'}},error:null}}},from(){return {select(){return this},eq(){return this},maybeSingle(){return Promise.resolve({data:{id:'u',display_name:'Prueba'},error:null})}}}};
+ h.run("db=fakeDB;me={};loadData=async()=>{};");await h.get('logoutBtn').listeners.click();await h.run('checkStaffAndOpen()');assert.equal(calls,0);assert.equal(h.get('dashboard').hidden,true);await h.run('checkStaffAndOpen(true)');assert.equal(calls,1);assert.equal(h.get('dashboard').hidden,false);assert.equal(h.run('explicitLoginRequired()'),false);
+});
+test('El nombre accesible de devolución anticipada coincide con texto visible',()=>{
+ const h=harness();h.run("me={};dataReady=true;vehicles=[{id:'v',plate:'DEMO-01',model:'Ford',active:true}];confirmed=[{id:'x',vehicle_id:'v',status:'confirmed',seller:'Prueba',starts_at:'2020-12-24T11:00Z',ends_at:'2099-12-24T12:00Z',handed_over_at:'2020-12-24T11:00Z'}];render();");assert.match(h.get('activeRows').innerHTML,/aria-label="Devolución anticipada · DEMO-01 · Prueba"/);
+});
+test('La consulta antigua no sigue página con nueva sesión y ocultamos resultados durante búsqueda',async()=>{
+ const h=harness();let resolve,calls=0;h.context.fakeDB={from(){return {select(){return this},eq(){return this},order(){return this},range(){calls++;return new Promise(r=>resolve=r)}}}};h.run("db=fakeDB;me={};historyValid=true;");h.get('historyRows').innerHTML='Resultado privado previo';const p=h.run('loadHistory()');assert.doesNotMatch(h.get('historyRows').innerHTML,/privado previo/);assert.match(h.get('historyRows').innerHTML,/Consultando/);h.run("handleAuthState('SIGNED_OUT');me={};sessionEpoch++;");resolve({data:bookingRows(500),count:1001,error:null});await p;assert.equal(calls,1);assert.doesNotMatch(h.get('historyRows').innerHTML,/privado previo/);
 });
