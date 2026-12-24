@@ -1,8 +1,11 @@
 name: Validar aplicación
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/sql-*']
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   checks:
@@ -19,3 +22,31 @@ jobs:
           node --check logic.mjs
       - name: Probar horarios y solapamientos
         run: node --test tests/*.test.mjs
+
+  sql:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: almoauto_ci
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd 'pg_isready -U postgres -d almoauto_ci'
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGDATABASE: almoauto_ci
+      PGUSER: postgres
+      PGPASSWORD: local_ci_only
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar cliente PostgreSQL
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Probar instalación, actualización, permisos y concurrencia
+        run: bash tests/sql-ci.sh
