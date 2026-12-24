@@ -8,6 +8,11 @@ select test.fails('select * from public.bookings','permission denied');
 select test.fails('select * from public.booking_events','permission denied');
 select test.fails($q$select public.initialize_vehicles('[]')$q$,'permission denied');
 select test.fails($q$select * from public.lookup_vehicle_usage(null,now())$q$,'permission denied');
+select test.fails($q$select public.create_booking(null,'Anónimo',now(),now()+interval '1 hour')$q$,'permission denied');
+select test.fails('select public.register_handover(null)','permission denied');
+select test.fails($q$select public.complete_usage(null,'')$q$,'permission denied');
+select test.fails('select public.cancel_booking(null)','permission denied');
+select test.fails('select public.return_booking(null)','permission denied');
 reset role;
 
 set role authenticated;
