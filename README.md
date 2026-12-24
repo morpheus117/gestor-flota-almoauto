@@ -207,7 +207,7 @@ GitHub te pedirá iniciar sesión con un método autorizado; **no pegues nunca c
 
 - Se trata de un MVP operativo para una sola persona, no de un sistema de gestión de flota con inspección, kilómetros, incidencias, mantenimientos, auditoría exhaustiva, notificaciones o GPS.
 - No hay edición de reservas confirmadas; para corregir una futura, cancélala y créala de nuevo.
-- Si una reserva comenzó automáticamente, pero la furgoneta nunca salió, la administradora debe cerrarla con **Registrar devolución** para liberar el recurso. El historial registrará el cierre, por lo que conviene documentar internamente este tipo de incidencias.
+- En v4 y posteriores no existe inicio automático. Si una reserva pendiente nunca se entrega, se cancela; no se registra una entrega ni devolución ficticia.
 - La aplicación depende de Internet y del estado de Supabase. Si es un proceso crítico para el concesionario, considera un proveedor de pago o despliegue bajo infraestructura corporativa.
 
 
@@ -361,3 +361,9 @@ o cancelar según corresponda. Nunca se inventa una entrega retroactiva.
 **Pruebas:** `node --test tests/logic.test.mjs`, además de los chequeos de sintaxis
 del flujo GitHub Actions. Las pruebas unitarias no reemplazan una comprobación
 manual en la aplicación conectada a Supabase.
+
+## v5 — Claridad operativa y consistencia
+- La última consulta solo cambia cuando se obtienen todos los datos de operaciones; ante un error se conservan los datos anteriores con aviso y se bloquean escrituras hasta actualizar. No se muestran como disponibles vehículos inactivos.
+- Las filas de reservas se conservan si no cambia su contenido y se deshabilitan las acciones simultáneas. Se preserva la regla de inicio/devolución manual y la prohibición de nuevas reservas durante un uso confirmado.
+- El histórico usa filtros aplicados y orden estable; el CSV congela esos filtros al comenzar. Las consultas antiguas no pueden sobrescribir resultados más recientes. Se distinguen reservas, usos, retrasos y devoluciones.
+- Ajustes responsive y foco visible; no se modifica la base de datos ni los datos históricos.

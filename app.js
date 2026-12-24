@@ -2,7 +2,7 @@
 // no por INSERT/UPDATE directos desde el navegador.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, FORD_LOGO_APPROVED } from './config.js';
-import { madridLocal, madridToISOString, formatMadrid, conflictWithConfirmed, vehicleState, bookingDisplayState, vehicleChoices } from './logic.mjs';
+import { madridLocal, madridToISOString, formatMadrid, conflictWithConfirmed, vehicleState, bookingDisplayState, vehicleChoices, historyFilters, historyStatus } from './logic.mjs?v=5';
 
 const $ = id => document.getElementById(id);
 let db = null;
@@ -15,7 +15,17 @@ let historyTotal = 0;
 const HISTORY_PAGE_SIZE = 50;
 let refreshTimer = null;
 let loading = false;
+let loadPending = false;
 let fleetMarkupCache = null;
+let activeMarkupCache = null;
+let lastSync = null;
+let dataReady = false;
+let stale = false;
+let actionBusy = false;
+let historyRequest = 0;
+let lookupRequest = 0;
+let sessionEpoch = 0;
+let appliedFilters = historyFilters();
 
 function escapeHtml(text) {
   return String(text ?? '').replace(/[&<>"']/g, ch => ({
@@ -124,6 +134,7 @@ async function checkStaffAndOpen() {
     return;
   }
   me = staff;
+  sessionEpoch++;
   setLoggedIn(true);
   defaultDates();
   await loadData();
@@ -161,37 +172,42 @@ async function importVehicles() {
 }
 
 async function loadData(silent = false) {
-  if (loading || !me) return;
+  if (!me) return;
+  if (loading) { loadPending=true; return; }
+  const epoch = sessionEpoch;
   loading = true;
   try {
-    // Dos lecturas separadas: todas las reservas confirmadas y 80 eventos históricos.
     const [fleetResponse, openResponse] = await Promise.all([
       db.from('vehicles').select('id,plate,model,active').order('plate', { ascending: true }),
-      db.from('bookings').select('*').eq('status', 'confirmed').order('starts_at', { ascending: true }).limit(1000),
+      db.from('bookings').select('*', {count:'exact'}).eq('status', 'confirmed').order('starts_at', { ascending: true }).order('id',{ascending:true}).range(0,999),
     ]);
-    for (const response of [fleetResponse, openResponse]) {
-      if (response.error) throw response.error;
-    }
+    if (epoch !== sessionEpoch || !me) return;
+    for (const response of [fleetResponse, openResponse]) if (response.error) throw response.error;
+    if (openResponse.count !== openResponse.data.length) throw new Error('Hay más reservas de las que se pueden mostrar de forma segura. No se realizará ninguna operación hasta completar la consulta.');
     vehicles = fleetResponse.data;
     confirmed = openResponse.data;
+    lastSync = new Date(); dataReady = true; stale = false;
     render();
     await loadHistory();
-    if (!silent) showMessage('Información actualizada.', 'success');
   } catch (error) {
-    showMessage('Error al actualizar: ' + errorText(error));
-  } finally {
-    loading = false;
-  }
+    if (epoch !== sessionEpoch || !me) return;
+    stale = true;
+    render();
+    if (!silent) showMessage('Error al actualizar: ' + errorText(error));
+  } finally { loading = false; if(loadPending && me){loadPending=false; await loadData(true);} }
 }
 
 function render() {
   const now = new Date();
-  const states = vehicles.map(v => ({ vehicle: v, state: vehicleState(v.id, confirmed, now) }));
-  $('totalStat').textContent = vehicles.length;
-  $('availableStat').textContent = states.filter(x => x.state.status === 'disponible').length;
-  $('inUseStat').textContent = states.filter(x => x.state.status === 'en-uso').length;
-  $('reservedStat').textContent = states.filter(x => ['reservada', 'pendiente'].includes(x.state.status)).length;
-  $('updatedAt').textContent = 'Actualizado ' + new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(now);
+  const states = vehicles.map(v => ({ vehicle: v, state: vehicleState(v.id, confirmed, now) })).filter(x=>x.vehicle.active);
+  $('totalStat').textContent = dataReady ? states.length : '—';
+  $('availableStat').textContent = dataReady ? states.filter(x => x.state.status === 'disponible').length : '—';
+  $('inUseStat').textContent = dataReady ? states.filter(x => x.state.status === 'en-uso').length : '—';
+  $('reservedStat').textContent = dataReady ? states.filter(x => ['reservada', 'pendiente'].includes(x.state.status)).length : '—';
+  $('updatedAt').textContent = lastSync ? 'Última consulta: '+formatMadrid(lastSync) : 'Sin consulta confirmada';
+  $('syncWarning').hidden = !stale;
+  $('bookBtn').disabled = !dataReady || stale || actionBusy;
+  $('importFleetBtn').disabled = !dataReady || stale || actionBusy;
   $('demoWarning').hidden = !vehicles.some(v => v.plate.startsWith('DEMO-'));
   // Avisos derivados de los datos y la hora: nunca activan ni cierran usos.
   const alerts = confirmed.flatMap(b => {
@@ -210,7 +226,7 @@ function render() {
   $('alertsPanel').hidden = alerts.length === 0;
   $('alertsCount').textContent = String(alerts.length);
   $('alertsList').innerHTML = alerts.map(a => `<li>${a}</li>`).join('');
-  $('setupFleet').hidden = vehicles.length > 0;
+  $('setupFleet').hidden = !dataReady || stale || vehicles.length > 0;
 
   const fleetMarkup = states.map(({ vehicle, state }) => {
     let nextText = 'Sin reservas pendientes';
@@ -237,7 +253,7 @@ function render() {
   }
   syncVehicleSelect('vehicleId', {activeOnly: true});
 
-  $('activeRows').innerHTML = confirmed.map(b => {
+  const activeMarkup = confirmed.map(b => {
     const vehicle = vehicles.find(v => v.id === b.vehicle_id);
     const display = bookingDisplayState(b, confirmed, now);
     const late = display === 'en-uso' && new Date(b.ends_at) <= now;
@@ -257,6 +273,8 @@ function render() {
       <td>${escapeHtml(formatMadrid(b.starts_at))}</td><td>${escapeHtml(formatMadrid(b.ends_at))}</td>
       <td>${badge}${evidence}</td><td class="action-cell">${action}</td></tr>`;
   }).join('') || '<tr><td colspan="6" class="empty">No hay reservas confirmadas.</td></tr>';
+  if (activeMarkup !== activeMarkupCache && !actionBusy) { $('activeRows').innerHTML=activeMarkup; activeMarkupCache=activeMarkup; }
+  $('activeRows').querySelectorAll('button').forEach(btn=>{btn.disabled=!dataReady||stale||actionBusy;});
 
   // Solo repoblar si cambia el inventario; preservar todas las opciones y
   // el valor elegido por matrícula al refrescar reloj, reservas o histórico.
@@ -266,40 +284,38 @@ function render() {
 }
 
 // Todos los usos pasados se conservan en PostgreSQL. Paginación y filtros de servidor.
-function historyQuery() {
+function historyQuery(filters = appliedFilters) {
+  const {vehicle:selectedVehicle,seller,from,to}=filters;
   let query = db.from('bookings').select('*', { count: 'exact' });
-  const selectedVehicle = $('historyVehicle').value;
-  const seller = $('historySeller').value.trim().slice(0, 100);
   if (selectedVehicle) query = query.eq('vehicle_id', selectedVehicle);
   if (seller) query = query.ilike('seller', '%' + seller.replace(/[%_]/g, '\\$&') + '%');
-  if ($('historyFrom').value) query = query.gte('starts_at', madridToISOString($('historyFrom').value + 'T00:00'));
-  if ($('historyTo').value) {
-    const day = new Date($('historyTo').value + 'T12:00:00Z');
-    day.setUTCDate(day.getUTCDate() + 1);
-    const next = day.toISOString().slice(0,10);
-    query = query.lt('starts_at', madridToISOString(next + 'T00:00'));
-  }
+  if (from) query=query.gte('starts_at',from);
+  if (to) query=query.lt('starts_at',to);
   return query;
 }
+function applyHistoryFilters() {
+  try { appliedFilters=historyFilters({vehicle:$('historyVehicle').value,seller:$('historySeller').value,from:$('historyFrom').value,to:$('historyTo').value}); historyPage=0; loadHistory(); }
+  catch(error) { showMessage(errorText(error)); }
+}
 async function loadHistory() {
+  const request = ++historyRequest, epoch=sessionEpoch, page=historyPage, filters=appliedFilters;
   try {
-    if ($('historyFrom').value && $('historyTo').value && $('historyFrom').value > $('historyTo').value)
-      throw new Error('El inicio del filtro no puede ser posterior al fin.');
-    const { data, count, error } = await historyQuery()
+    const { data, count, error } = await historyQuery(filters)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
-      .range(historyPage * HISTORY_PAGE_SIZE, (historyPage + 1) * HISTORY_PAGE_SIZE - 1);
+      .range(page * HISTORY_PAGE_SIZE, (page + 1) * HISTORY_PAGE_SIZE - 1);
+    if(request!==historyRequest || epoch!==sessionEpoch || !me) return;
     if (error) throw error;
+    if(page>0 && count<=page*HISTORY_PAGE_SIZE){historyPage=Math.max(0,Math.ceil(count/HISTORY_PAGE_SIZE)-1);return loadHistory();}
     history = data || [];
     historyTotal = count || 0;
     renderHistory();
-  } catch (error) { showMessage('Error consultando el histórico: ' + errorText(error)); }
+  } catch (error) { if(request===historyRequest && epoch===sessionEpoch && me) showMessage('Error consultando el histórico: ' + errorText(error)); }
 }
 function renderHistory() {
   $('historyRows').innerHTML = history.map(b => {
     const vehicle = vehicles.find(v => v.id === b.vehicle_id);
-    const state = b.status === 'completed' ? 'Devuelta'
-      : b.status === 'cancelled' ? 'Cancelada' : 'Abierta / pendiente de devolución';
+    const state = historyStatus(b,confirmed);
     const evidence = b.handed_over_at
       ? 'Entrega física confirmada'
       : 'Entrega física NO verificada';
@@ -324,13 +340,15 @@ function csvCell(value) {
 }
 async function exportHistory() {
   const btn = $('exportHistoryBtn'); btn.disabled = true;
+  const filters=appliedFilters, epoch=sessionEpoch;
   try {
     const list = [];
     let page = 0;
     while (true) {
-      const { data, error } = await historyQuery()
+      const { data, error } = await historyQuery(filters)
         .order('created_at', { ascending: false }).order('id', { ascending: false })
         .range(page * 500, (page + 1) * 500 - 1);
+      if (epoch!==sessionEpoch || !me) return;
       if (error) throw error;
       list.push(...data);
       if (data.length < 500) break;
@@ -356,28 +374,32 @@ async function exportHistory() {
   finally { btn.disabled = false; }
 }
 async function lookupResponsibility() {
+  const epoch=sessionEpoch, request=++lookupRequest;
+  $('lookupResult').textContent='Consultando registros…';
   const vehicle = $('lookupVehicle').value;
   const local = $('lookupAt').value;
-  if (!vehicle || !local) return showMessage('Selecciona una furgoneta y el momento de la incidencia.');
+  if (!vehicle || !local) { $('lookupResult').textContent='Selecciona una furgoneta y un momento.'; return; }
   $('lookupBtn').disabled = true;
   try {
     const {data, error} = await db.rpc('lookup_vehicle_usage', {
       p_vehicle_id:vehicle, p_at:madridToISOString(local),
     });
+    if (epoch!==sessionEpoch || request!==lookupRequest || !me) return;
     if (error) throw error;
+    if (vehicle!==$('lookupVehicle').value || local!==$('lookupAt').value) { $('lookupResult').textContent='Los criterios han cambiado; pulsa Consultar responsable.'; return; }
     if (!data?.length) {
       $('lookupResult').textContent='Sin utilización o reserva coincidente registrada para ese instante.';
       return;
     }
     $('lookupResult').innerHTML = data.map(b => {
       const confirmed = !!b.handed_over_at && new Date(b.handed_over_at) <= new Date(madridToISOString(local));
-      return '<div class="lookup-entry"><strong>Vendedor registrado: ' + escapeHtml(b.seller) + '</strong>'
+      return '<div class="lookup-entry '+(confirmed?'lookup-confirmed':'lookup-planned')+'"><strong>Vendedor registrado: ' + escapeHtml(b.seller) + '</strong>'
         + '<p>' + (confirmed ? '✓ Entrega física confirmada' : '⚠ Uso previsto, entrega física NO verificada') + '</p>'
         + '<p>Inicio previsto: ' + escapeHtml(formatMadrid(b.starts_at))
         + ' · Entrega confirmada: ' + (b.handed_over_at ? escapeHtml(formatMadrid(b.handed_over_at)) : 'No consta')
-        + ' · Devolución: ' + (b.returned_at ? escapeHtml(formatMadrid(b.returned_at)) : 'Pendiente') + '</p></div>';
+        + ' · Devolución: ' + (b.returned_at ? escapeHtml(formatMadrid(b.returned_at)) : b.handed_over_at ? 'Pendiente' : 'Sin entrega confirmada') + '</p></div>';
     }).join('');
-  } catch(error) { showMessage('Error al investigar el uso: ' + errorText(error)); }
+  } catch(error) { if(epoch===sessionEpoch && request===lookupRequest && me) $('lookupResult').textContent='No se pudo consultar: '+errorText(error); }
   finally { $('lookupBtn').disabled = false; }
 }
 
@@ -398,6 +420,7 @@ $('loginForm').addEventListener('submit', async e => {
 
 $('bookingForm').addEventListener('submit', async e => {
   e.preventDefault();
+  if (!me || !dataReady || stale || actionBusy) return;
   formError('');
   const vehicleId = $('vehicleId').value;
   const seller = $('seller').value.trim();
@@ -414,7 +437,7 @@ $('bookingForm').addEventListener('submit', async e => {
     if (conflict) throw new Error(`CONFLICTO: ${conflict.seller} tiene una reserva de ${formatMadrid(conflict.starts_at)} a ${formatMadrid(conflict.ends_at)}.`);
   } catch (error) { formError(errorText(error)); return; }
 
-  $('bookBtn').disabled = true;
+  actionBusy=true; render();
   try {
     const { error } = await db.rpc('create_booking', {
       p_vehicle_id: vehicleId, p_seller: seller, p_starts_at: startsAt, p_ends_at: endsAt,
@@ -431,20 +454,21 @@ $('bookingForm').addEventListener('submit', async e => {
   } catch (error) {
     formError(errorText(error));
     await loadData(true);
-  } finally { $('bookBtn').disabled = false; }
+  } finally { actionBusy=false; if(me) render(); }
 });
 
 $('activeRows').addEventListener('click', async e => {
   const btn = e.target.closest('button[data-action]');
-  if (!btn) return;
+  if (!btn || !me || !dataReady || stale || actionBusy) return;
   const action = btn.dataset.action;
   const booking = confirmed.find(x => x.id === btn.dataset.id);
   if (!booking) return;
+  const plate=vehicles.find(v=>v.id===booking.vehicle_id)?.plate || 'Furgoneta';
   const question = action === 'return'
-    ? `¿La furgoneta ha sido DEVUELTA FÍSICAMENTE? Se registrará la fecha y hora real.\nVendedor: ${booking.seller}`
+    ? `¿La furgoneta ha sido DEVUELTA FÍSICAMENTE? Se registrará la fecha y hora real.\nVehículo: ${plate}\nVendedor: ${booking.seller}`
     : action === 'handover'
-      ? `¿Confirmas que INICIAS EL USO entregando físicamente esta furgoneta a ${booking.seller}? Se registrará la hora real.`
-      : `¿Cancelar la reserva de ${booking.seller}?`;
+      ? `¿Confirmas que INICIAS EL USO entregando físicamente la furgoneta ${plate} a ${booking.seller}? Se registrará la hora real.`
+      : `¿Cancelar la reserva de ${booking.seller} para ${plate}?`;
   if (!window.confirm(question)) return;
   let note = '';
   if (action === 'return') {
@@ -452,7 +476,7 @@ $('activeRows').addEventListener('click', async e => {
     if (note === null) return;
     if (note.length > 1000) return showMessage('Las observaciones no pueden superar 1000 caracteres.');
   }
-  btn.disabled = true;
+  actionBusy=true; render();
   try {
     const request = action === 'return'
       ? db.rpc('complete_usage', {p_booking_id: booking.id, p_return_note: note})
@@ -466,19 +490,20 @@ $('activeRows').addEventListener('click', async e => {
       : action === 'handover' ? 'Uso iniciado manualmente: entrega registrada con hora real.'
       : 'Reserva cancelada y conservada en histórico.', 'success');
   } catch (error) { showMessage(errorText(error)); await loadData(true); }
-  finally { btn.disabled = false; }
+  finally { actionBusy=false; if(me) render(); }
 });
 
-$('historySearchBtn').addEventListener('click', () => { historyPage=0; loadHistory(); });
-$('historyVehicle').addEventListener('change', () => { historyPage=0; loadHistory(); });
+$('historySearchBtn').addEventListener('click', applyHistoryFilters);
+$('historyVehicle').addEventListener('change', applyHistoryFilters);
 $('historyClearBtn').addEventListener('click', () => {
   $('historyVehicle').value=''; $('historySeller').value='';
-  $('historyFrom').value=''; $('historyTo').value=''; historyPage=0; loadHistory();
+  $('historyFrom').value=''; $('historyTo').value=''; applyHistoryFilters();
 });
 $('historyPrevBtn').addEventListener('click', () => { if(historyPage>0) {historyPage--;loadHistory();} });
 $('historyNextBtn').addEventListener('click', () => { if((historyPage+1)*HISTORY_PAGE_SIZE<historyTotal){historyPage++;loadHistory();} });
 $('exportHistoryBtn').addEventListener('click', exportHistory);
 $('lookupBtn').addEventListener('click', lookupResponsibility);
+for (const id of ['lookupVehicle','lookupAt']) $(id).addEventListener('change',()=>{lookupRequest++;$('lookupResult').textContent='Los criterios han cambiado; pulsa Consultar responsable.';});
 $('lookupAt').value = madridLocal(new Date());
 $('refreshBtn').addEventListener('click', () => loadData());
 $('importFleetBtn').addEventListener('click', importVehicles);
@@ -496,9 +521,13 @@ setInterval(() => { if (me && !document.hidden) render(); }, 5_000);
 $('logoutBtn').addEventListener('click', async () => {
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = null;
-  me = null;
-  vehicles = []; confirmed = []; history = [];
-  fleetMarkupCache = null;
+  me = null; sessionEpoch++; historyRequest++;
+  setLoggedIn(false);
+  vehicles = []; confirmed = []; history = []; historyPage=0;historyTotal=0;
+  fleetMarkupCache = null; activeMarkupCache=null; lastSync=null;dataReady=false;stale=false;actionBusy=false;appliedFilters=historyFilters();
+  for(const id of ['fleetGrid','activeRows','historyRows','alertsList','lookupResult']) $(id).textContent='';
+  for(const id of ['seller','historySeller','historyFrom','historyTo','historyVehicle','lookupVehicle','vehicleId']) $(id).value='';
+  $('lookupResult').textContent='Selecciona un vehículo y una fecha para consultar los registros.';
   await db.auth.signOut();
   setLoggedIn(false);
   showMessage('Sesión cerrada.', 'success');

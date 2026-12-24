@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b2850" />
   <meta name="description" content="Control interno de reservas y devoluciones de furgonetas." />
   <title>Gestor de Flota · Almoauto</title>
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
 </head>
 <body>
   <header class="topbar">
@@ -56,10 +56,11 @@
 
       <div id="demoWarning" class="notice warning" hidden>⚠ Matrículas de ejemplo detectadas. Sustituye los datos DEMO antes de utilizarlo en el concesionario.</div>
 
+      <div id="syncWarning" class="notice warning" role="status" hidden>⚠ No se ha podido actualizar la información. Los datos pueden estar desfasados; las operaciones quedan deshabilitadas hasta que vuelvas a conectar. Pulsa Actualizar.</div>
       <section class="stats" aria-label="Resumen de la flota">
-        <div class="stat"><span class="stat-label">Vehículos totales</span><strong id="totalStat">—</strong></div>
+        <div class="stat"><span class="stat-label">Vehículos activos</span><strong id="totalStat">—</strong></div>
         <div class="stat"><span class="stat-label">Disponibles</span><strong id="availableStat">—</strong></div>
-        <div class="stat"><span class="stat-label">Reservados</span><strong id="reservedStat">—</strong></div>
+        <div class="stat"><span class="stat-label">Reservados / pendientes</span><strong id="reservedStat">—</strong></div>
         <div class="stat"><span class="stat-label">En uso</span><strong id="inUseStat">—</strong></div>
       </section>
 
@@ -87,7 +88,7 @@
               <div><label for="endsAt">Fin previsto</label><input id="endsAt" type="datetime-local" step="60" required /></div>
             </div>
             <div id="formError" class="notice error" role="alert" hidden></div>
-            <button id="bookBtn" class="button primary full" type="submit">Confirmar reserva</button>
+            <button id="bookBtn" class="button primary full" type="submit" disabled>Confirmar reserva</button>
             <p class="fineprint">El sistema comprueba conflictos. Una reserva no supone una entrega: solo comienza el uso cuando la administradora pulsa «Iniciar uso». La devolución también se confirma manualmente.</p>
           </form>
         </div>
@@ -97,7 +98,7 @@
           <div class="tip"><span class="dot pending"></span><div><strong>Inicio pendiente</strong><p>La hora prevista ya ha llegado, pero nadie ha pulsado «Iniciar uso». Se muestra un aviso y se puede iniciar o cancelar.</p></div></div>
           <div class="tip"><span class="dot using"></span><div><strong>En uso</strong><p>La administradora ha pulsado «Iniciar uso» y ha registrado la entrega física. La devolución se registra manualmente.</p></div></div>
           <div class="tip"><span class="dot overdue"></span><div><strong>Retrasada</strong><p>Se ha superado el fin previsto sin devolución. Se bloquean nuevas reservas.</p></div></div>
-          <div class="footnote">El inicio y la devolución son siempre manuales. Pasar de la hora prevista solo genera un aviso; no inicia ni libera el vehículo. Se actualiza cada 30 segundos. Para cambios inmediatos, pulsa <strong>Actualizar</strong>.</div>
+          <div class="footnote">El inicio y la devolución son siempre manuales. Pasar de la hora prevista solo genera un aviso; no inicia ni libera el vehículo. La consulta de datos se intenta cada 30 segundos; la hora de última consulta no cambia si falla. Para cambios inmediatos, pulsa <strong>Actualizar</strong>.</div>
         </div>
       </section>
 
@@ -123,7 +124,7 @@
             <div><label for="historyTo">Hasta (inicio previsto)</label><input id="historyTo" type="date"></div>
             <div class="history-filter-actions"><button id="historySearchBtn" class="button primary" type="button">Buscar</button><button id="historyClearBtn" class="button secondary" type="button">Limpiar</button></div>
           </div>
-          <p class="fineprint">Los filtros de fecha se refieren al inicio previsto. Para investigar un instante concreto, utiliza «¿Quién tenía el vehículo?».</p>
+          <p class="fineprint">Los filtros de fecha se refieren al inicio previsto. Pulsa Buscar para aplicar nombre y fechas; exporta los filtros aplicados. Para investigar un instante concreto, utiliza «¿Quién tenía el vehículo?».</p>
         </div>
         <div class="table-card"><div class="table-scroll"><table><thead>
           <tr><th>Vehículo</th><th>Vendedor</th><th>Inicio previsto</th><th>Entrega registrada</th><th>Fin previsto</th><th>Devolución real</th><th>Estado / observaciones</th></tr>
@@ -147,6 +148,6 @@
     </div>
   </main>
   <footer class="wrap footer">Gestor de Flota Almoauto · Herramienta interna, no oficial de Ford Motor Company.</footer>
-  <script type="module" src="./app.js?v=4"></script>
+  <script type="module" src="./app.js?v=5"></script>
 </body>
 </html>

@@ -89,3 +89,17 @@ export function vehicleChoices(vehicles, { all = false, activeOnly = false } = {
     .map(v => ({ value: v.id, label: String(v.plate) }));
   return [first, ...entries];
 }
+
+// Frozen filter values: history pages and CSV must use a consistent search.
+export function historyFilters({vehicle='', seller='', from='', to=''} = {}) {
+  if (from && to && from > to) throw new Error('El inicio del filtro no puede ser posterior al fin.');
+  const filters = {vehicle, seller: seller.trim().slice(0,100), from: from ? madridToISOString(from+'T00:00') : '', to: ''};
+  if (to) { const day = new Date(to+'T12:00:00Z'); day.setUTCDate(day.getUTCDate()+1); filters.to=madridToISOString(day.toISOString().slice(0,10)+'T00:00'); }
+  return Object.freeze(filters);
+}
+export function historyStatus(booking, confirmed, now = new Date()) {
+  if (booking.status==='completed') return 'Devuelta';
+  if (booking.status==='cancelled') return 'Cancelada';
+  const state=bookingDisplayState(booking,confirmed,now);
+  return ({reservada:'Reservada',pendiente:'Inicio pendiente',bloqueada:'Bloqueada','en-uso':new Date(booking.ends_at)<=now?'En uso · retrasada':'En uso'})[state] || 'Estado no verificado';
+}

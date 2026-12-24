@@ -141,3 +141,12 @@ td:first-child { font-weight: 750; }
 .operation-alerts h2 { font-size: 17px; color: #835112; }
 .alerts-list { margin: 13px 0 0; padding-left: 21px; color: #704b16; }
 .alerts-list li { font-size: 13px; padding: 5px 0; line-height: 1.5; }
+
+/* v5: claridad operativa y navegación táctil */
+#syncWarning{border-left:4px solid #d78118;margin-bottom:16px}
+#updatedAt{font-variant-numeric:tabular-nums;white-space:normal;text-align:right}
+button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible {outline:3px solid #1266c9;outline-offset:3px}
+button:disabled{opacity:.55;cursor:not-allowed}
+@media (max-width:560px){.section-head{flex-wrap:wrap;gap:12px}.section-head>#exportHistoryBtn{width:100%}.action-cell .button,.history-paging .button{min-height:44px}.history-paging span{flex-basis:100%}.table-scroll{overscroll-behavior-inline:contain}.stat-label{line-height:1.35}.lookup-fields button{width:100%}}
+
+.lookup-entry.lookup-confirmed{border-left:4px solid #1d7d4d}.lookup-entry.lookup-planned{border-left:4px solid #d78118}

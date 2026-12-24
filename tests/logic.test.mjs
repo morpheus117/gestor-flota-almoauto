@@ -94,3 +94,7 @@ test('Histórico: opción Todas y filtro independiente por matrícula', async ()
   assert.equal(vehicleChoices(vehicles, {activeOnly:true}).length, 3);
   assert.equal(vehicleChoices(vehicles, {activeOnly:true})[0].label,'Selecciona una furgoneta');
 });
+
+import { historyFilters, historyStatus } from '../logic.mjs';
+test('Filtros congelados, fecha final inclusiva en Madrid y validación de rango',()=>{let input={vehicle:'v',seller:'  Ana  ',from:'2026-03-28',to:'2026-03-29'};let f=historyFilters(input);input.vehicle='other';assert.equal(f.vehicle,'v');assert.equal(f.seller,'Ana');assert.equal(f.from,'2026-03-27T23:00:00.000Z');assert.equal(f.to,'2026-03-29T22:00:00.000Z');assert.ok(Object.isFrozen(f));assert.throws(()=>historyFilters({from:'2026-12-30',to:'2026-12-29'}),/posterior/)});
+test('El histórico distingue reservas de entregas confirmadas',()=>{let b={id:'a',vehicle_id:'v',status:'confirmed',starts_at:'2026-12-24T11:00Z',ends_at:'2026-12-24T12:00Z'};assert.equal(historyStatus(b,[b],new Date('2026-12-24T10:00Z')),'Reservada');assert.equal(historyStatus(b,[b],new Date('2026-12-24T13:00Z')),'Inicio pendiente');let actual={...b,handed_over_at:'2026-12-24T11:10Z'};assert.equal(historyStatus(actual,[actual],new Date('2026-12-24T13:00Z')),'En uso · retrasada');assert.equal(historyStatus({...actual,status:'completed'},[]),'Devuelta')});
