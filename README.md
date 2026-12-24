@@ -41,7 +41,7 @@ Tecnologías: HTML, CSS y JavaScript sin compilación, `@supabase/supabase-js` v
 
 1. Abre <https://supabase.com/dashboard>, inicia sesión y crea un proyecto nuevo, por ejemplo `almoauto-flota`.
 2. Define una contraseña **segura para la base de datos**, que **no** se pega nunca en esta aplicación.
-3. En **SQL Editor**, crea una consulta nueva, pega el **contenido completo** de `sql/schema.sql` y pulsa **Run**. Ejecútalo una única vez sobre una base de datos nueva.
+3. En **SQL Editor**, solo en una base de datos nueva y vacía, ejecuta por separado el contenido completo de `sql/schema.sql`, después `sql/upgrade-v2-history.sql` y finalmente `sql/upgrade-v4-manual-start.sql`, en ese orden. No vuelvas a ejecutar `schema.sql` ni v2 sobre una instalación existente. Si ya está en v4, esta revisión no requiere migraciones.
 4. Ve a **Authentication → Providers → Email** (la interfaz puede variar) y **desactiva el registro público** / `Allow new users to sign up`. Mantén habilitado el acceso por email y contraseña.
 5. En **Authentication → Users**, crea de forma administrativa **una única usuaria** mediante *Add user*. Asigna su email y una contraseña fuerte. Marca email como confirmado si corresponde. No utilices cuentas personales de los vendedores.
 6. Copia el **UUID** de esa usuaria (desde Authentication → Users). En **SQL Editor** ejecuta, sustituyendo el UUID y el nombre:
@@ -107,7 +107,7 @@ Inicia sesión con la cuenta administrativa y prueba una reserva, una segunda so
 Opcionalmente, con Node.js 22+ ejecuta los tests de lógica:
 
 ```bash
-node --test tests/logic.test.mjs
+node --test tests/*.test.mjs
 ```
 
 Estos tests verifican la lógica JavaScript; **no sustituyen una prueba de integración contra tu propia base de datos Supabase**.
@@ -268,7 +268,7 @@ pero las reservas están protegidas por login/RLS de Supabase.
 ### Comprobación automática
 
 GitHub Actions ejecuta `node --check app.js`, `node --check logic.mjs` y las pruebas
-con `node --test tests/logic.test.mjs` cada vez que se publica un cambio. Es una
+con `node --test tests/*.test.mjs` cada vez que se publica un cambio. Es una
 comprobación de sintaxis y lógica; hay que verificar la interfaz manualmente con una
 cuenta administrativa antes del uso de producción.
 
@@ -358,7 +358,7 @@ reservas abiertas antiguas que figuraban «En uso» solo por haber vencido su in
 la administradora debe comprobar físicamente si se entregaron y luego pulsar **Iniciar uso**
 o cancelar según corresponda. Nunca se inventa una entrega retroactiva.
 
-**Pruebas:** `node --test tests/logic.test.mjs`, además de los chequeos de sintaxis
+**Pruebas:** `node --test tests/*.test.mjs`, además de los chequeos de sintaxis
 del flujo GitHub Actions. Las pruebas unitarias no reemplazan una comprobación
 manual en la aplicación conectada a Supabase.
 
@@ -384,3 +384,7 @@ Histórico: se exige acotar consultas de más de 20.000 registros mediante filtr
 Si hubo varias páginas, se comprueba además el conteo global final. No se afirma aislamiento transaccional: cambios simultáneos de igual cardinalidad o de campos no necesariamente son detectables por el cliente; el servidor sigue imponiendo las reglas de concurrencia y la vista etiqueta la hora de consulta.
 
 Autenticación: una respuesta explícita HTTP 401 o JWT expirado invalida y oculta los datos, no se confunde con fallo de red. La pestaña conserva una marca de cierre local en sessionStorage hasta un login voluntario autorizado; al recargar la misma pestaña no se reabre automáticamente una sesión cuyo cierre remoto no se confirmó. La marca no garantiza revocación del token en el servidor ni se comparte entre pestañas; si falla el cierre remoto, cierra las demás pestañas y vuelve a acceder para reintentar. Las consultas antiguas comprueban su sesión antes de cada nueva página. Los resultados históricos se ocultan mientras se consulta el nuevo filtro.
+
+**CI SQL (P1.2):** `tests/sql-ci.sh` se ejecuta en PostgreSQL 16 desechable con stubs de autenticación y datos ficticios. Verifica una instalación nueva v1→v2→v4 y la reaplicación de solo v4 preservando reservas y eventos, además de RLS, RPCs, bloqueo y concurrencia. No ejecutar este runner en producción; no modifica ni depende del Supabase real. `checks.yml` usa permisos `contents: read`.
+
+**Aceptación visual:** el trabajo `browser` de CI abre Chromium a 1280 y 390 píxeles, usa un servidor local y un cliente Supabase simulado sin conexión al servicio real. Verifica post-login, alertas, filtros/snapshots, ausencia de desbordamiento de página, accesibilidad y cierre de sesión; no acredita el flujo real de producción.
