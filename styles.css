@@ -160,3 +160,9 @@ button:disabled{opacity:.55;cursor:not-allowed}
 /* v7: inventory administration and guarded destructive actions. */
 .inventory-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto;gap:12px;align-items:end}.inventory-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.inventory-list{padding:0;list-style:none;margin:18px 0 0}.inventory-row{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid #dfe7ef;padding:12px 0}.inventory-row>div:first-child{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}.inventory-row span{font-size:13px;color:#42556d}.inventory-state{font-weight:650}.inventory-actions button{min-height:44px}.danger-panel{border:2px solid #a72533;background:#fff9f9}.danger-panel h2{color:#8e202d}.backup-info{padding:10px 12px;border-radius:8px;background:#fff;border:1px solid #edd0d3}.danger-panel #purgePhrase{max-width:380px;margin-bottom:12px}.danger-panel #purgeBtn{color:#8e202d;border-color:#a72533}.danger-panel #purgeBtn:enabled{color:white;background:#9c2532}.danger-panel #purgeBtn:disabled{opacity:.55}.danger-zone{margin-top:42px}
 @media(max-width:700px){.inventory-fields{grid-template-columns:1fr}.inventory-row{align-items:flex-start;flex-wrap:wrap}.inventory-actions button{flex:1}.inventory-actions{width:100%}.danger-panel button{width:100%}}
+
+/* v7.2: constrain intrinsic sizes on narrow viewports without clipping content. */
+.inventory-fields>*,.inventory-actions,.inventory-row>div,.danger-panel,.danger-panel>div{min-width:0;max-width:100%}
+.inventory-actions .button,.danger-panel .button{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+.danger-panel .backup-info,.danger-panel .checkline,.danger-panel p{overflow-wrap:anywhere;min-width:0}
+@media(max-width:700px){.inventory-fields{grid-template-columns:minmax(0,1fr)}.inventory-actions .button{flex:1 1 0}.danger-panel .button{width:100%}}

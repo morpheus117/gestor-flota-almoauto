@@ -94,7 +94,7 @@ try{
   const scope=await page.locator('table th').evaluateAll(nodes=>nodes.every(x=>x.getAttribute('scope')==='col'));
   assert.ok(scope);assert.equal(await page.locator('table caption').count(),2);
   assert.equal(await page.locator('#fordOfficialLogo').getAttribute('src'),null);
-  const bounds=await page.evaluate(()=>({page:document.documentElement.scrollWidth,viewport:innerWidth,tables:[...document.querySelectorAll('.table-scroll')].map(e=>({scroll:e.scrollWidth,client:e.clientWidth}))}));
+  const bounds=await page.evaluate(()=>({page:document.documentElement.scrollWidth,viewport:innerWidth,tables:[...document.querySelectorAll('.table-scroll')].map(e=>({scroll:e.scrollWidth,client:e.clientWidth})),overflow:[...document.querySelectorAll('body *')].filter(e=>!e.closest('.table-scroll')&&e.getBoundingClientRect().right>innerWidth+1).map(e=>({tag:e.tagName,id:e.id,cls:typeof e.className==='string'?e.className:'',right:Math.round(e.getBoundingClientRect().right),scroll:e.scrollWidth,client:e.clientWidth})).slice(0,20)}));
   assert.ok(bounds.page<=bounds.viewport+1,JSON.stringify(bounds));if(viewport.width===390)assert.ok(bounds.tables.some(x=>x.scroll>x.client),'tabla mobile desplazable');
   await page.locator('#historySeller').fill('Nombre inexistente');
   await page.locator('#historyVehicle').selectOption({label:'TEST-4'});
