@@ -109,3 +109,27 @@ export function literalLike(value) { return '%'+String(value).replace(/[\\%_]/g,
 export function snapshotIdentity(booking, snapshot) {
   return snapshot ? {plate:snapshot.plate_snapshot,model:snapshot.model_snapshot,seller:snapshot.seller_snapshot,evidence:'Datos registrados al crear la reserva'} : {plate:'No consta',model:'No consta',seller:booking.seller,evidence:'Sin snapshot histórico; matrícula/modelo no verificados'};
 }
+
+export const PURGE_PHRASE='BORRAR HISTÓRICO';
+export function inventoryFields(plate,model){
+  const p=String(plate??'').trim().toUpperCase(),m=String(model??'').trim();
+  if(p.length<3||p.length>20||m.length<2||m.length>100)throw new Error('Matrícula de 3 a 20 caracteres y modelo de 2 a 100.');
+  return {plate:p,model:m};
+}
+export function backupMetadata(payload){
+  if(!payload||payload.schema_version!==1||!payload.backup_at||!Number.isFinite(Date.parse(payload.backup_at))||!Array.isArray(payload.bookings)||!Array.isArray(payload.events)||!Number.isInteger(payload.booking_count)||!Number.isInteger(payload.event_count)||payload.booking_count!==payload.bookings.length||payload.event_count!==payload.events.length||typeof payload.digest!=='string'||!/^[a-f0-9]{64}$/.test(payload.digest))throw new Error('Copia incompleta o no verificable; no se permite borrar.');
+  const ids=new Set(payload.bookings.map(b=>b.id));
+  if(ids.size!==payload.bookings.length||payload.bookings.some(b=>!b.id||!['completed','cancelled'].includes(b.status))||new Set(payload.events.map(e=>String(e.id))).size!==payload.events.length||payload.events.some(e=>!((typeof e.id==='string'&&/^[0-9]+$/.test(e.id))||Number.isSafeInteger(e.id))||!ids.has(e.booking_id)))throw new Error('La copia contiene registros no cerrados o eventos incongruentes.');
+  return {schema_version:payload.schema_version,backup_at:payload.backup_at,booking_count:payload.booking_count,event_count:payload.event_count,digest:payload.digest};
+}
+export function safeCsvCell(value){let text=String(value??'');if(/^[\s]*[=+\-@\t\r]/.test(text))text="'"+text;return '"'+text.replace(/"/g,'""')+'"';}
+export function closedHistoryCsv(payload){
+  const meta=backupMetadata(payload);
+  const row=values=>values.map(safeCsvCell).join(';');
+  const lines=[row(['tipo_registro','id','id_reserva','id_vehiculo','vendedor','matricula_snapshot','modelo_snapshot','estado_o_evento','inicio_previsto_utc','fin_previsto_utc','fecha_evento_utc','registro_json_completo'])];
+  const {digest,...fileMeta}=meta;
+  lines.push(row(['metadata','','','','','','','','','','',JSON.stringify(fileMeta)]));
+  for(const b of payload.bookings)lines.push(row(['booking',b.id,b.id,b.vehicle_id,b.seller,'','',b.status,b.starts_at,b.ends_at,b.created_at,JSON.stringify(b)]));
+  for(const e of payload.events)lines.push(row(['event',e.id,e.booking_id,e.vehicle_id,e.seller_snapshot,e.plate_snapshot,e.model_snapshot,e.event_type,e.planned_start_snapshot,e.planned_end_snapshot,e.happened_at,JSON.stringify(e)]));
+  return '\uFEFF'+lines.join('\r\n');
+}

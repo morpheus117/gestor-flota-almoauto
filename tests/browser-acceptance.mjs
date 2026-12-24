@@ -55,7 +55,15 @@ export function createClient(){
     signInWithPassword:async()=>{signed=true;return {error:null}},
     onAuthStateChange:fn=>{callback=fn;return {data:{subscription:{unsubscribe(){}}}}},
     signOut:async()=>{signed=false;callback?.('SIGNED_OUT',null);return {error:null}}
-  },from:query,rpc:async()=>{throw new Error('RPC mutante prohibido en aceptación de UI')}};
+  },from:query,rpc:async(name,args)=>{
+    if(name==='fleet_admin_capabilities')return {data:{version:7,inventory_management:true,closed_history_purge:true},error:null};
+    if(name==='create_vehicle'){vehicles.push({id:id(70),plate:args.p_plate,model:args.p_model,active:true});return {data:id(70),error:null};}
+    if(name==='update_vehicle'){const v=vehicles.find(x=>x.id===args.p_vehicle_id);Object.assign(v,{plate:args.p_plate,model:args.p_model});return {data:null,error:null};}
+    if(name==='set_vehicle_active'){vehicles.find(x=>x.id===args.p_vehicle_id).active=args.p_active;return {data:null,error:null};}
+    if(name==='prepare_closed_history_backup'){const closed=bookings.filter(b=>b.status==='completed'||b.status==='cancelled');const events=snapshots.filter(s=>closed.some(b=>b.id===s.booking_id)).map((s,i)=>({...s,id:String(i+1)}));return {data:{schema_version:1,backup_at:date(0),booking_count:closed.length,event_count:events.length,digest:'a'.repeat(64),bookings:closed,events},error:null};}
+    if(name==='purge_closed_history'){if(args.p_confirmation!=='BORRAR HISTÓRICO')throw new Error('Sin confirmación sintética');return {data:{deleted_bookings:args.p_booking_count,deleted_events:args.p_event_count},error:null};}
+    throw new Error('RPC no simulado: '+name);
+  }};
 }
 `;
 const browser=await chromium.launch({headless:true});
@@ -95,6 +103,14 @@ try{
   assert.doesNotMatch(await page.locator('#historyRows').innerText(),/Vendedor A/);
   await page.locator('#historySearchBtn').click();
   await page.locator('#historyRows').getByText('No hay registros con estos filtros.').waitFor();
+  await page.locator('#inventoryControls').waitFor({state:'visible'});
+  await page.locator('#inventoryPlate').fill('NUEVA-7');await page.locator('#inventoryModel').fill('Modelo nuevo');await page.locator('#inventorySaveBtn').click();
+  await page.getByRole('button',{name:'Editar NUEVA-7'}).waitFor();await page.getByRole('button',{name:'Editar NUEVA-7'}).click();await page.locator('#inventoryModel').fill('Modelo editado');await page.locator('#inventorySaveBtn').click();
+  await page.getByText('Modelo editado',{exact:true}).first().waitFor();
+  page.on('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Retirar NUEVA-7'}).click();await page.getByRole('button',{name:'Reactivar NUEVA-7'}).waitFor();await page.getByRole('button',{name:'Reactivar NUEVA-7'}).click();await page.getByRole('button',{name:'Retirar NUEVA-7'}).waitFor();
+  await page.locator('#purgeControls').waitFor({state:'visible'});assert.equal(await page.locator('#purgeBtn').isEnabled(),false);
+  const pendingDownload=page.waitForEvent('download');await page.locator('#backupBtn').click();const download=await pendingDownload;assert.match(download.suggestedFilename(),/almoauto-respaldo-historico/);assert.equal(await page.locator('#purgeBtn').isEnabled(),false);
+  await page.locator('#backupConfirmed').check();await page.locator('#purgePhrase').fill('BORRAR HISTÓRICO');assert.equal(await page.locator('#purgeBtn').isEnabled(),true);await page.locator('#purgeBtn').click();await page.getByText(/Histórico cerrado eliminado/).waitFor();assert.equal(await page.locator('#purgeBtn').isEnabled(),false);
   await page.locator('#logoutBtn').click();await page.locator('#loginSection').waitFor({state:'visible'});
   assert.equal(await page.locator('#dashboard').isVisible(),false);
   assert.doesNotMatch(await page.locator('#dashboard').innerText(),/Vendedor A|TEST-ANTIGUA/);

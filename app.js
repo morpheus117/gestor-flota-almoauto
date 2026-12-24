@@ -1,8 +1,8 @@
 // Interfaz. Las operaciones que modifican datos pasan por funciones SQL (RPC),
 // no por INSERT/UPDATE directos desde el navegador.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm';
-import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, FORD_LOGO_APPROVED } from './config.js?v=6';
-import { madridLocal, madridToISOString, formatMadrid, conflictWithConfirmed, vehicleState, bookingDisplayState, vehicleChoices, historyFilters, historyStatus, literalLike, snapshotIdentity } from './logic.mjs?v=6';
+import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, FORD_LOGO_APPROVED } from './config.js?v=7';
+import { madridLocal, madridToISOString, formatMadrid, conflictWithConfirmed, vehicleState, bookingDisplayState, vehicleChoices, historyFilters, historyStatus, literalLike, snapshotIdentity, inventoryFields, backupMetadata, closedHistoryCsv, PURGE_PHRASE } from './logic.mjs?v=7';
 
 const $ = id => document.getElementById(id);
 let db = null;
@@ -40,6 +40,8 @@ let historyRequest = 0;
 let lookupRequest = 0;
 let sessionEpoch = 0;
 let appliedFilters = historyFilters();
+let adminCaps={inventory:false,purge:false};
+let capsChecked=false,inventoryMarkupCache=null,inventoryEdit=null,backupToken=null;
 
 function escapeHtml(text) {
   return String(text ?? '').replace(/[&<>"']/g, ch => ({
@@ -169,7 +171,7 @@ async function importVehicles() {
   const epoch=sessionEpoch;
   const file = $('fleetFile').files[0];
   if (!file) return showMessage('Selecciona antes un archivo JSON con las seis furgonetas.');
-  actionBusy=true; render();
+  clearBackup();actionBusy=true; render();
   try {
     const parsed = JSON.parse(await file.text());
     if (!Array.isArray(parsed) || parsed.length !== 6) {
@@ -244,6 +246,8 @@ async function loadData(silent = false, refreshHistory=true) {
     vehicles = fleetResponse.data;
     confirmed = openResponse;
     lastSync = new Date(); dataReady = true; stale = false;
+    if(!silent || !capsChecked)await checkAdminCapabilities(epoch);
+    if(epoch!==sessionEpoch || !me)return;
     render();
     if(refreshHistory)await loadHistory();
   } catch (error) {
@@ -304,6 +308,7 @@ function render() {
   const alertMarkup=alerts.map(a=>`<li>${a}</li>`).join('');
   if(alertMarkup!==alertsMarkupCache){$('alertsList').innerHTML=alertMarkup;alertsMarkupCache=alertMarkup;}
   $('setupFleet').hidden = !dataReady || stale || vehicles.length > 0;
+  renderAdmin();
 
   const fleetMarkup = displayed.map(({ vehicle, state }) => {
     let nextText = 'Sin reservas pendientes';
@@ -361,7 +366,134 @@ function render() {
 
 }
 
-// Todos los usos pasados se conservan en PostgreSQL. Paginación y filtros de servidor.
+
+async function checkAdminCapabilities(epoch=sessionEpoch){
+  adminCaps={inventory:false,purge:false};
+  try{
+    const response=await db.rpc('fleet_admin_capabilities');
+    if(epoch!==sessionEpoch||!me)return;
+    const {data}=verifyResponse(response);
+    adminCaps={inventory:data?.version===7&&data.inventory_management===true,purge:data?.version===7&&data.closed_history_purge===true};
+  }catch(error){
+    if(epoch!==sessionEpoch||!me)return;
+    if(invalidateAuth(error,epoch))return;
+    adminCaps={inventory:false,purge:false};clearBackup();
+  }finally{if(epoch===sessionEpoch)capsChecked=true;}
+  if(!adminCaps.purge)clearBackup();
+}
+function clearBackup(){
+  backupToken=null;
+  $('backupConfirmed').checked=false;$('purgePhrase').value='';
+  $('purgeBackupInfo').textContent='Genera una copia nueva antes de borrar.';
+  $('purgeBtn').disabled=true;
+}
+function resetInventoryForm(){
+  inventoryEdit=null;$('inventoryPlate').value='';$('inventoryModel').value='';
+  $('inventoryFormTitle').textContent='Añadir vehículo';$('inventorySaveBtn').textContent='Añadir vehículo';
+  $('inventoryCancelEdit').hidden=true;
+}
+function adminReady(cap){return !!me&&dataReady&&!stale&&!actionBusy&&adminCaps[cap]===true;}
+function renderAdmin(){
+  const inventory=adminReady('inventory'),purge=adminReady('purge');
+  $('inventoryFeatureState').textContent=adminCaps.inventory?'Gestión del inventario disponible.':'Gestión no disponible en este servidor; pulsa Actualizar cuando se habilite.';
+  $('inventoryControls').hidden=!adminCaps.inventory;
+  $('purgeFeatureState').textContent=adminCaps.purge?'Solo se pueden eliminar reservas cerradas y sus eventos vinculados.':'Borrado no disponible en este servidor.';
+  $('purgeControls').hidden=!adminCaps.purge;
+  for(const id of ['inventoryPlate','inventoryModel','inventorySaveBtn','inventoryCancelEdit'])$(id).disabled=!inventory;
+  $('backupBtn').disabled=!purge;
+  $('backupConfirmed').disabled=!purge||!backupToken;
+  $('purgePhrase').disabled=!purge||!backupToken;
+  $('purgeBtn').disabled=!(purge&&backupToken&&backupToken.booking_count>0&&$('backupConfirmed').checked&&$('purgePhrase').value===PURGE_PHRASE);
+  const rows=vehicles.map(v=>{
+    const open=confirmed.some(b=>b.vehicle_id===v.id);
+    const label=escapeHtml(v.plate);
+    return '<li class="inventory-row"><div><strong>'+label+'</strong><span>'+escapeHtml(v.model)+'</span><span class="inventory-state">'+(v.active?'Activa':'Retirada')+(open?' · Reserva abierta':'')+'</span></div><div class="inventory-actions"><button type="button" class="button small secondary" data-inventory="edit" data-id="'+escapeHtml(v.id)+'" aria-label="Editar '+label+'">Editar</button><button type="button" class="button small '+(v.active?'ghost-danger':'secondary')+'" data-inventory="'+(v.active?'retire':'reactivate')+'" data-id="'+escapeHtml(v.id)+'" aria-label="'+(v.active?'Retirar ':'Reactivar ')+label+'" '+(v.active&&open?'disabled data-open="true"':'')+'>'+(v.active?'Retirar':'Reactivar')+'</button></div></li>';
+  }).join('')||'<li class="empty">Todavía no hay vehículos registrados.</li>';
+  if(rows!==inventoryMarkupCache){$('inventoryRows').innerHTML=rows;inventoryMarkupCache=rows;}
+  $('inventoryRows').querySelectorAll('button').forEach(btn=>{btn.disabled=!inventory||btn.dataset.open==='true';});
+}
+async function runInventoryRPC(name,args,success){
+  if(!adminReady('inventory'))return;
+  const epoch=sessionEpoch;actionBusy=true;clearBackup();render();
+  try{
+    const response=await db.rpc(name,args);
+    if(epoch!==sessionEpoch||!me)return;
+    verifyResponse(response);resetInventoryForm();
+    await loadData(true);
+    if(epoch===sessionEpoch&&me)showMessage(success,'success');
+  }catch(error){if(epoch===sessionEpoch&&me&&!invalidateAuth(error,epoch)){showMessage('No se pudo modificar el inventario: '+errorText(error));await loadData(true);}}
+  finally{if(epoch===sessionEpoch){actionBusy=false;if(me)render();}}
+}
+$('inventoryForm').addEventListener('submit',async e=>{
+  e.preventDefault();if(!adminReady('inventory'))return;
+  try{
+    const fields=inventoryFields($('inventoryPlate').value,$('inventoryModel').value);
+    const edit=inventoryEdit;
+    if(vehicles.some(v=>v.id!==edit?.id&&v.plate.toUpperCase()===fields.plate))throw new Error('Ya existe una matrícula igual.');
+    if(edit){
+      const current=vehicles.find(v=>v.id===edit.id);
+      if(!current||current.plate!==edit.plate||current.model!==edit.model){resetInventoryForm();throw new Error('El vehículo cambió desde que abriste la edición; vuelve a seleccionarlo.');}
+    }
+    await runInventoryRPC(edit?'update_vehicle':'create_vehicle', {...(edit?{p_vehicle_id:edit.id}:{}),p_plate:fields.plate,p_model:fields.model},edit?'Vehículo actualizado. El histórico no se ha modificado.':'Vehículo añadido.');
+  }catch(error){showMessage(errorText(error));}
+});
+$('inventoryCancelEdit').addEventListener('click',resetInventoryForm);
+$('inventoryRows').addEventListener('click',async e=>{
+  const btn=e.target.closest('button[data-inventory]');
+  if(!btn||!adminReady('inventory'))return;
+  const v=vehicles.find(x=>x.id===btn.dataset.id);if(!v)return;
+  if(btn.dataset.inventory==='edit'){
+    inventoryEdit={id:v.id,plate:v.plate,model:v.model};$('inventoryPlate').value=v.plate;$('inventoryModel').value=v.model;$('inventoryFormTitle').textContent='Editar vehículo';$('inventorySaveBtn').textContent='Guardar cambios';$('inventoryCancelEdit').hidden=false;
+    $('inventoryPlate').focus?.();return;
+  }
+  if(!['reactivate','retire'].includes(btn.dataset.inventory))return;
+  const active=btn.dataset.inventory==='reactivate';
+  if(!active&&confirmed.some(b=>b.vehicle_id===v.id))return showMessage('No se puede retirar una furgoneta con reservas abiertas.');
+  if(!window.confirm((active?'¿Reactivar ':'¿Retirar ')+v.plate+'? Se conservarán sus registros históricos.'))return;
+  await runInventoryRPC('set_vehicle_active',{p_vehicle_id:v.id,p_active:active},active?'Vehículo reactivado.':'Vehículo retirado; histórico conservado.');
+});
+function downloadBackup(csv,at){
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});
+  const url=URL.createObjectURL(blob);
+  try{
+    const link=document.createElement('a');link.href=url;link.download='almoauto-respaldo-historico-'+at.replace(/[^0-9]/g,'').slice(0,14)+'.csv';link.click();
+  }finally{URL.revokeObjectURL(url);}
+}
+$('backupBtn').addEventListener('click',async()=>{
+  if(!adminReady('purge'))return;
+  const epoch=sessionEpoch;clearBackup();actionBusy=true;render();
+  try{
+    const response=await db.rpc('prepare_closed_history_backup');
+    if(epoch!==sessionEpoch||!me)return;
+    const {data}=verifyResponse(response),token=backupMetadata(data);
+    downloadBackup(closedHistoryCsv(data),token.backup_at);
+    if(epoch!==sessionEpoch||!me)return;
+    backupToken=token;
+    $('purgeBackupInfo').textContent='Copia generada '+formatMadrid(token.backup_at)+': '+token.booking_count+' reservas cerradas y '+token.event_count+' eventos. Comprueba que has guardado y puedes abrir el CSV antes de continuar.';
+    if(!token.booking_count)$('purgeBackupInfo').textContent+=' No hay reservas cerradas que eliminar.';
+  }catch(error){if(epoch===sessionEpoch&&me&&!invalidateAuth(error,epoch)){clearBackup();showMessage('No se pudo generar la copia de respaldo: '+errorText(error));}}
+  finally{if(epoch===sessionEpoch){actionBusy=false;if(me)render();}}
+});
+for(const id of ['backupConfirmed','purgePhrase'])$(id).addEventListener(id==='purgePhrase'?'input':'change',renderAdmin);
+$('purgeBtn').addEventListener('click',async()=>{
+  if(!adminReady('purge')||!backupToken||!backupToken.booking_count||!$('backupConfirmed').checked||$('purgePhrase').value!==PURGE_PHRASE)return;
+  const token=backupToken,epoch=sessionEpoch;
+  if(!window.confirm('Borrado irreversible de '+token.booking_count+' reservas cerradas y '+token.event_count+' eventos. No afecta a reservas abiertas. ¿Confirmas que has guardado la copia CSV?'))return;
+  clearBackup();actionBusy=true;render();
+  try{
+    const response=await db.rpc('purge_closed_history',{p_digest:token.digest,p_booking_count:token.booking_count,p_event_count:token.event_count,p_confirmation:PURGE_PHRASE});
+    if(epoch!==sessionEpoch||!me)return;
+    const {data}=verifyResponse(response);
+    if(data?.deleted_bookings!==token.booking_count||data?.deleted_events!==token.event_count)throw new Error('Resultado no verificable. Actualiza el histórico antes de continuar.');
+    historyValid=false;history=[];historySnapshots=new Map();historyState=new Map();historyTotal=0;historyChecked=null;historyRequest++;
+    $('historyRows').innerHTML='<tr><td colspan="7">Actualizando histórico…</td></tr>';$('exportHistoryBtn').disabled=true;
+    await loadData(true);
+    if(epoch===sessionEpoch&&me)showMessage('Histórico cerrado eliminado: '+data.deleted_bookings+' reservas y '+data.deleted_events+' eventos. Las reservas abiertas se conservan.','success');
+  }catch(error){if(epoch===sessionEpoch&&me&&!invalidateAuth(error,epoch)){historyValid=false;historyRequest++;$('historyRows').innerHTML='<tr><td colspan="7">Actualiza el histórico para verificar su estado.</td></tr>';$('exportHistoryBtn').disabled=true;showMessage('No se pudo confirmar el borrado. Genera una copia nueva antes de reintentar: '+errorText(error));await loadData(true);}}
+  finally{if(epoch===sessionEpoch){actionBusy=false;if(me)render();}}
+});
+
+// Los usos pasados se conservan salvo borrado deliberado de cerrados con respaldo. Paginación y filtros.
 function historyQuery(filters = appliedFilters) {
   const {vehicle:selectedVehicle,seller,from,to}=filters;
   let query = db.from('bookings').select('*', { count: 'exact' });
@@ -528,7 +660,7 @@ $('bookingForm').addEventListener('submit', async e => {
   } catch (error) { formError(errorText(error)); return; }
 
   const epoch=sessionEpoch;
-  actionBusy=true; render();
+  clearBackup();actionBusy=true; render();
   try {
     const response = await db.rpc('create_booking', {
       p_vehicle_id: vehicleId, p_seller: seller, p_starts_at: startsAt, p_ends_at: endsAt,
@@ -569,7 +701,7 @@ $('activeRows').addEventListener('click', async e => {
     if (note.length > 1000) return showMessage('Las observaciones no pueden superar 1000 caracteres.');
   }
   const epoch=sessionEpoch;
-  actionBusy=true; render();
+  clearBackup();actionBusy=true; render();
   try {
     const request = action === 'return'
       ? db.rpc('complete_usage', {p_booking_id: booking.id, p_return_note: note})
@@ -624,6 +756,7 @@ function clearSession(){
   for(const id of ['historyVehicle','lookupVehicle','vehicleId']){$(id).innerHTML='';delete $(id).dataset.optionsFingerprint;}
   $('lookupResult').textContent='Selecciona un vehículo y una fecha para consultar los registros.';
   $('globalMessage').hidden=true;$('formError').hidden=true;
+  adminCaps={inventory:false,purge:false};capsChecked=false;inventoryMarkupCache=null;resetInventoryForm();clearBackup();$('inventoryRows').innerHTML='';$('inventoryControls').hidden=true;$('purgeControls').hidden=true;
 }
 function handleAuthState(event){
   if(event==='SIGNED_OUT'){

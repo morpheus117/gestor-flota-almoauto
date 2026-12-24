@@ -1,18 +1,18 @@
 # Gestor de Flota Almoauto
 
-Aplicación web sencilla para la **administradora de la flota** del concesionario. Administra seis furgonetas Ford: reservas comunicadas verbalmente por los vendedores, entregas inmediatas y devolución física. No hay cuentas para vendedores.
+Aplicación web sencilla para la **administradora de la flota** del concesionario. Administra una flota de furgonetas Ford: reservas comunicadas verbalmente por los vendedores, entregas inmediatas y devolución física. No hay cuentas para vendedores.
 
 ## Qué ofrece
 
 - Un **único usuario administrador** (controlado por la tabla `staff` y autenticado por Supabase Auth).
-- Seis vehículos importados **una sola vez** desde un JSON seleccionado localmente; matrícula y modelo.
+- Inventario flexible: matrícula/modelo, altas, cambios, retirada y reactivación. Importación opcional inicial de seis unidades.
 - Vista de disponibilidad, reservas futuras, usos actuales, retrasos y turnos bloqueados.
 - Reserva por vendedor y fecha/hora de inicio y fin; también opción de **reserva para ahora**, que requiere después pulsar **Iniciar uso**.
 - Detección de conflictos previa en la interfaz **y garantizada en PostgreSQL** mediante exclusión GiST (incluida la concurrencia).
 - Las reservas **nunca se inician automáticamente**: la administradora pulsa **Iniciar uso** para registrar la hora real de entrega.
 - La administradora también **confirma manualmente la devolución**. Desde el inicio manual hasta la devolución, el vehículo permanece ocupado, aunque venza el fin previsto.
 - Cancelación de reservas futuras; un turno que quedó bloqueado por la devolución anterior puede cancelarse aunque haya pasado su inicio.
-- Registro de devoluciones y cancelaciones sin borrar el historial.
+- Registro de devoluciones y cancelaciones sin borrar el historial durante el uso normal; borrado explícito únicamente de cerrados con respaldo y confirmación.
 - Horarios de Madrid (`Europe/Madrid`), con rechazo de horas inexistentes o ambiguas en cambios de horario.
 
 ## Estructura
@@ -63,7 +63,7 @@ export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_...';
 
 **Atención:** si la empresa exige que ni siquiera la página de acceso esté disponible públicamente, o que la herramienta no dependa de plataformas externas, pide aprobación de TI y utiliza un alojamiento con autenticación de red o SSO corporativo. GitHub Pages publica la interfaz en Internet aunque los datos estén protegidos por login.
 
-## Paso 2. Cargar las seis furgonetas
+## Paso 2. Importación inicial opcional de seis furgonetas
 
 1. En tu equipo, crea una **copia** de `vehicles.example.json`, por ejemplo `mis-furgonetas.json`, fuera del repositorio.
 2. Edita únicamente `plate` (matrícula) y `model` (modelo). Mantén seis elementos. Ejemplo de **formato**, no matrícula real:
@@ -79,7 +79,7 @@ export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_...';
 ]
 ```
 
-3. Accede a la web como administradora. Cuando esté vacía, aparece la sección **Importar las seis furgonetas**. Selecciona tu archivo local y pulsa **Importar flota**. La base de datos guarda los datos para futuros accesos.
+3. Accede a la web como administradora. Cuando esté vacía, aparece la sección **Importación inicial opcional (seis furgonetas)**. Selecciona tu archivo local y pulsa **Importar flota**. La base de datos guarda los datos para futuros accesos.
 4. **No publiques `mis-furgonetas.json` ni otros archivos con matrículas reales en GitHub.** El archivo `vehicles.example.json` incluido en este proyecto solo contiene `DEMO-01` a `DEMO-06`.
 
 Si importas por error las matrículas de ejemplo, no podrás volver a importar encima. Antes de empezar a operar, corrige cada matrícula directamente en **Supabase → Table Editor → vehicles** con una sesión de propietario del proyecto.
@@ -251,7 +251,7 @@ Es posible sustituirlas posteriormente por fotografías propias autorizadas, mod
   de una planificación no verificada.
 - `booking_events` conserva eventos `registered`, `handed_over`, `returned`,
   `cancelled` con fecha de evento, operador y copia del vendedor, matrícula y modelo.
-  Las operaciones desde la aplicación no pueden borrar ni modificar esos eventos;
+  Las operaciones ordinarias de la aplicación no pueden borrar ni modificar esos eventos; la única excepción es el borrado v7 explícito de préstamos cerrados con respaldo verificado.
   existe política RLS de lectura solo para la administradora.
 - **Registros históricos anteriores a v2:** se conservan; no se inventa una fecha de
   entrega física que nunca fue registrada. Un dato planificado no es prueba de conducción.
@@ -388,3 +388,12 @@ Autenticación: una respuesta explícita HTTP 401 o JWT expirado invalida y ocul
 **CI SQL (P1.2):** `tests/sql-ci.sh` se ejecuta en PostgreSQL 16 desechable con stubs de autenticación y datos ficticios. Verifica una instalación nueva v1→v2→v4 y la reaplicación de solo v4 preservando reservas y eventos, además de RLS, RPCs, bloqueo y concurrencia. No ejecutar este runner en producción; no modifica ni depende del Supabase real. `checks.yml` usa permisos `contents: read`.
 
 **Aceptación visual:** el trabajo `browser` de CI abre Chromium a 1280 y 390 píxeles, usa un servidor local y un cliente Supabase simulado sin conexión al servicio real. Verifica post-login, alertas, filtros/snapshots, ausencia de desbordamiento de página, accesibilidad y cierre de sesión; no acredita el flujo real de producción.
+
+## v7 — Inventario flexible y borrado deliberado de histórico cerrado
+
+- La administradora puede añadir unidades sin límite fijo de seis, modificar matrícula/modelo, retirar (desactivar) y reactivar. Retirar no elimina la fila ni el histórico, y se rechaza mientras tenga reservas abiertas. Las reservas y eventos mantienen el identificador de vehículo; la identidad registrada históricamente no cambia al editar el inventario. La importación antigua de seis unidades es opcional y solo para flota vacía.
+- La zona de peligro elimina únicamente reservas cerradas (devueltas o canceladas) y sus eventos asociados, sin afectar a reservas abiertas ni vehículos. Al generar respaldo se obtiene la colección completa, independiente de filtros y del límite de 20.000 del histórico de consulta. El CSV incluye una fila de metadatos de copia y una fila por reserva/evento con sus campos y JSON completo. Guárdalo en ubicación autorizada y segura: puede contener datos personales.
+- Borrado requiere copia generada de la última consulta, confirmación de que el CSV se guardó y se puede abrir, frase exacta BORRAR HISTÓRICO y confirmación final. La aplicación no puede verificar el archivo en el sistema operativo. Si el servidor detecta cambios desde el respaldo o hay error, exige una copia nueva; el identificador de integridad no se guarda persistentemente ni se incluye en el CSV. No hay borrado automático.
+- Las nuevas acciones se habilitan únicamente si el servidor autenticado declara explícitamente versión 7 y capacidad correspondiente mediante `fleet_admin_capabilities()`. Si el backend todavía no dispone de la migración, se muestran no disponibles; las reservas anteriores funcionan igual. No se toca la base de datos de producción desde pruebas de UI.
+
+Las cancelaciones cerradas se incluyen en el borrado incluso si su inicio previsto fuera futuro; las reservas futuras que sigan abiertas no se eliminan. La copia mantiene identificadores de eventos bigint como texto decimal cuando el servidor los devuelve así; se rechazan números fuera del intervalo entero seguro de JavaScript.

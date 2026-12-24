@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b2850" />
   <meta name="description" content="Control interno de reservas y devoluciones de furgonetas." />
   <title>Gestor de Flota · Almoauto</title>
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./styles.css?v=7" />
 </head>
 <body>
   <header class="topbar">
@@ -46,8 +46,8 @@
       </section>
 
       <section id="setupFleet" class="panel init-panel" hidden aria-labelledby="initTitle">
-        <h2 id="initTitle">Importar las seis furgonetas</h2>
-        <p class="muted">Esta operación se realiza una sola vez. Edita el archivo <code>vehicles.example.json</code> con las matrículas y los modelos reales y selecciónalo aquí desde tu ordenador. No lo publiques en GitHub.</p>
+        <h2 id="initTitle">Importación inicial opcional (seis furgonetas)</h2>
+        <p class="muted">Esta importación de seis vehículos es opcional, solo para una flota vacía. También puedes añadirlos individualmente cuando la gestión del inventario esté habilitada. Edita el archivo <code>vehicles.example.json</code> con las matrículas y los modelos reales y selecciónalo aquí desde tu ordenador. No lo publiques en GitHub.</p>
         <label for="fleetFile">Archivo JSON local de la flota</label>
         <input id="fleetFile" type="file" accept=".json,application/json" />
         <button id="importFleetBtn" type="button" class="button primary">Importar flota</button>
@@ -74,6 +74,24 @@
         <div id="fleetGrid" class="fleet-grid" aria-live="polite"></div>
       </section>
 
+
+      <section class="section-block" aria-labelledby="inventoryTitle">
+        <div class="section-head"><div><h2 id="inventoryTitle">Gestionar inventario</h2><p class="muted">Añade vehículos, edita matrícula/modelo, retira o reactiva. Retirar mantiene el histórico y no permite nuevas reservas.</p></div></div>
+        <div class="panel">
+          <p id="inventoryFeatureState" role="status" class="fineprint">Comprobando disponibilidad de la función…</p>
+          <div id="inventoryControls" hidden>
+            <form id="inventoryForm">
+              <h3 id="inventoryFormTitle">Añadir vehículo</h3>
+              <div class="inventory-fields">
+                <div><label for="inventoryPlate">Matrícula</label><input id="inventoryPlate" required minlength="3" maxlength="20" autocomplete="off"></div>
+                <div><label for="inventoryModel">Modelo</label><input id="inventoryModel" required minlength="2" maxlength="100" autocomplete="off"></div>
+                <div class="inventory-actions"><button id="inventorySaveBtn" class="button primary" type="submit">Añadir vehículo</button><button id="inventoryCancelEdit" class="button secondary" type="button" hidden>Cancelar edición</button></div>
+              </div>
+            </form>
+            <ul id="inventoryRows" class="inventory-list" aria-label="Inventario completo"></ul>
+          </div>
+        </div>
+      </section>
       <section class="lower-grid">
         <div class="panel reserve-panel">
           <div class="panel-header"><span class="section-icon">＋</span><div><h2>Nueva reserva</h2><p class="muted">Los horarios se interpretan siempre como hora de Madrid.</p></div></div>
@@ -145,9 +163,26 @@
           <p class="fineprint">Si no existe confirmación expresa de entrega, se indicará «reserva prevista, no verificada». La aplicación identifica al vendedor registrado, pero no prueba quién conducía físicamente.</p>
         </div>
       </section>
+
+      <section class="section-block danger-zone" aria-labelledby="purgeTitle">
+        <div class="panel danger-panel">
+          <h2 id="purgeTitle">Zona de peligro · Borrar histórico cerrado</h2>
+          <p>Esta operación es irreversible. Elimina las reservas devueltas o canceladas y sus eventos vinculados. No elimina reservas abiertas, incluidas las futuras que sigan abiertas, entregas en curso ni vehículos. Las cancelaciones cerradas sí se incluyen, aunque su inicio previsto fuera futuro. No depende de los filtros del histórico.</p>
+          <p id="purgeFeatureState" class="fineprint" role="status">Comprobando disponibilidad de la función…</p>
+          <div id="purgeControls" hidden>
+            <button type="button" id="backupBtn" class="button secondary">1. Generar y descargar CSV completo de respaldo</button>
+            <p id="purgeBackupInfo" class="backup-info" role="status" aria-live="polite">Genera una copia nueva antes de borrar.</p>
+            <label class="checkline"><input id="backupConfirmed" type="checkbox" disabled> He guardado la copia CSV y comprobado que se puede abrir.</label>
+            <label for="purgePhrase">2. Escribe BORRAR HISTÓRICO para continuar</label>
+            <input id="purgePhrase" type="text" autocomplete="off" disabled>
+            <button type="button" id="purgeBtn" class="button ghost-danger" disabled>3. Borrar histórico cerrado</button>
+            <p class="fineprint">El CSV contiene datos internos: guárdalo de forma segura conforme a las políticas del concesionario. Si el histórico cambia, vuelve a generar la copia.</p>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
   <footer class="wrap footer">Gestor de Flota Almoauto · Herramienta interna, no oficial de Ford Motor Company.</footer>
-  <script type="module" src="./app.js?v=6.1"></script>
+  <script type="module" src="./app.js?v=7"></script>
 </body>
 </html>

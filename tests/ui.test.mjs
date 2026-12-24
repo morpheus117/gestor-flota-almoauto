@@ -107,3 +107,59 @@ test('El nombre accesible de devolución anticipada coincide con texto visible',
 test('La consulta antigua no sigue página con nueva sesión y ocultamos resultados durante búsqueda',async()=>{
  const h=harness();let resolve,calls=0;h.context.fakeDB={from(){return {select(){return this},eq(){return this},order(){return this},range(){calls++;return new Promise(r=>resolve=r)}}}};h.run("db=fakeDB;me={};historyValid=true;");h.get('historyRows').innerHTML='Resultado privado previo';const p=h.run('loadHistory()');assert.doesNotMatch(h.get('historyRows').innerHTML,/privado previo/);assert.match(h.get('historyRows').innerHTML,/Consultando/);h.run("handleAuthState('SIGNED_OUT');me={};sessionEpoch++;");resolve({data:bookingRows(500),count:1001,error:null});await p;assert.equal(calls,1);assert.doesNotMatch(h.get('historyRows').innerHTML,/privado previo/);
 });
+
+const fakeBackup=(digest='a'.repeat(64))=>({schema_version:1,backup_at:'2026-12-24T11:00:00Z',booking_count:1,event_count:1,digest,bookings:[{id:'b',vehicle_id:'v',seller:'=TEST()',status:'completed',starts_at:'2026-12-23T09:00Z',ends_at:'2026-12-23T10:00Z',return_notes:'Prueba completa'}],events:[{id:1,booking_id:'b',vehicle_id:'v',seller_snapshot:'Vendedor histórico',plate_snapshot:'VIEJA',model_snapshot:'Modelo histórico',event_type:'registered',notes:'Original'}]});
+function adminHarness({cap=true}={}){
+ const h=harness();let calls=[],downloaded=[],backup=fakeBackup(),purgeError=null;
+ h.context.fakeDB={rpc:async(name,args)=>{calls.push({name,args});
+  if(name==='fleet_admin_capabilities')return cap?{data:{version:7,inventory_management:true,closed_history_purge:true},error:null}:{error:{code:'PGRST202',message:'Ausente'}};
+  if(name==='prepare_closed_history_backup')return {data:backup,error:null};
+  if(name==='purge_closed_history')return purgeError?{error:{message:purgeError}}:{data:{deleted_bookings:1,deleted_events:1},error:null};
+  if(name==='create_vehicle')return {data:'new-uuid',error:null};
+  return {data:null,error:null};
+ }};
+ h.context.downloads=downloaded;h.context.window.confirm=()=>true;
+ h.run("db=fakeDB;me={};dataReady=true;stale=false;loadData=async()=>{};downloadBackup=(csv,at)=>downloads.push({csv,at});");
+ return {h,calls,downloaded,setBackup:b=>backup=b,setPurgeError:e=>purgeError=e};
+}
+test('Backend antiguo falla cerrado: ni inventario ni borrado llaman RPC mutante',async()=>{
+ const {h,calls}=adminHarness({cap:false});await h.run('checkAdminCapabilities()');h.run('render()');
+ assert.equal(h.get('inventoryControls').hidden,true);assert.equal(h.get('purgeControls').hidden,true);
+ await h.get('inventoryForm').listeners.submit({preventDefault(){}});await h.get('backupBtn').listeners.click();await h.get('purgeBtn').listeners.click();
+ assert.deepEqual(calls.map(x=>x.name),['fleet_admin_capabilities']);
+});
+test('Inventario permite más de seis, editar, retira solo sin abiertas y reactiva',async()=>{
+ const {h,calls}=adminHarness();await h.run('checkAdminCapabilities()');
+ h.run("vehicles=Array.from({length:6},(_,i)=>({id:'v'+i,plate:'DEMO-0'+i,model:'Ford',active:i!==5}));confirmed=[{id:'b',vehicle_id:'v0',status:'confirmed',seller:'Prueba',starts_at:'2099-12-24T10:00Z',ends_at:'2099-12-24T11:00Z'}];render();");
+ h.get('inventoryPlate').value='  nueva ';h.get('inventoryModel').value='Modelo';await h.get('inventoryForm').listeners.submit({preventDefault(){}});
+ assert.equal(calls.at(-1).name,'create_vehicle');assert.equal(calls.at(-1).args.p_plate,'NUEVA');
+ const click=(action,id)=>h.get('inventoryRows').listeners.click({target:{closest:()=>({dataset:{inventory:action,id}})}});
+ await click('edit','v1');assert.equal(h.get('inventoryPlate').value,'DEMO-01');h.get('inventoryPlate').value='NUEVA-1';await h.get('inventoryForm').listeners.submit({preventDefault(){}});
+ assert.equal(calls.at(-1).name,'update_vehicle');assert.equal(calls.at(-1).args.p_vehicle_id,'v1');
+ const n=calls.length;await click('retire','v0');assert.equal(calls.length,n);assert.match(h.get('globalMessage').textContent,/reservas abiertas/);
+ await click('retire','v1');assert.equal(calls.at(-1).name,'set_vehicle_active');assert.equal(calls.at(-1).args.p_active,false);
+ await click('reactivate','v5');assert.equal(calls.at(-1).args.p_active,true);
+});
+test('Respaldo completo seguro y borrado guardado por descarga, frase exacta y confirmación final',async()=>{
+ const {h,calls,downloaded}=adminHarness();await h.run('checkAdminCapabilities()');h.run('render()');await h.get('purgeBtn').listeners.click();assert.equal(calls.length,1);
+ await h.get('backupBtn').listeners.click();assert.equal(downloaded.length,1);assert.match(downloaded[0].csv,/Prueba completa/);assert.match(downloaded[0].csv,/VIEJA/);assert.match(downloaded[0].csv,/'=TEST\(\)/);assert.doesNotMatch(downloaded[0].csv,/a{64}/);
+ assert.equal(h.get('purgeBtn').disabled,true);h.get('backupConfirmed').checked=true;h.get('backupConfirmed').listeners.change();assert.equal(h.get('purgeBtn').disabled,true);
+ h.get('purgePhrase').value='borrar histórico';h.get('purgePhrase').listeners.input();assert.equal(h.get('purgeBtn').disabled,true);
+ h.get('purgePhrase').value='BORRAR HISTÓRICO';h.get('purgePhrase').listeners.input();assert.equal(h.get('purgeBtn').disabled,false);
+ h.context.window.confirm=()=>false;await h.get('purgeBtn').listeners.click();assert.equal(calls.length,2);
+ h.context.window.confirm=()=>true;await h.get('purgeBtn').listeners.click();assert.equal(calls.at(-1).name,'purge_closed_history');assert.equal(calls.at(-1).args.p_booking_count,1);assert.equal(calls.at(-1).args.p_confirmation,'BORRAR HISTÓRICO');assert.equal(h.run('backupToken'),null);
+});
+test('Segundo respaldo invalida confirmación anterior; error de digest exige regenerar y logout limpia token',async()=>{
+ const {h,calls,setBackup,setPurgeError}=adminHarness();await h.run('checkAdminCapabilities()');
+ const prepare=()=>h.get('backupBtn').listeners.click();await prepare();h.get('backupConfirmed').checked=true;h.get('purgePhrase').value='BORRAR HISTÓRICO';
+ setBackup(fakeBackup('b'.repeat(64)));await prepare();assert.equal(h.get('backupConfirmed').checked,false);assert.equal(h.get('purgePhrase').value,'');
+ h.get('backupConfirmed').checked=true;h.get('purgePhrase').value='BORRAR HISTÓRICO';setPurgeError('Digest obsoleto');await h.get('purgeBtn').listeners.click();assert.equal(calls.at(-1).args.p_digest,'b'.repeat(64));assert.equal(h.run('backupToken'),null);
+ const n=calls.length;await h.get('purgeBtn').listeners.click();assert.equal(calls.length,n);await prepare();assert.ok(h.run('backupToken'));h.run("handleAuthState('SIGNED_OUT')");assert.equal(h.run('backupToken'),null);assert.equal(h.get('purgeControls').hidden,true);
+});
+test('Payload incompleto, eventos huérfanos o reservas abiertas no generan copia habilitante',()=>{
+ const bad=fakeBackup();bad.bookings[0].status='confirmed';assert.throws(()=>logic.closedHistoryCsv(bad),/no cerrados/);
+ const missing=fakeBackup();missing.event_count=2;assert.throws(()=>logic.closedHistoryCsv(missing),/incompleta/);
+ const orphan=fakeBackup();orphan.events[0].booking_id='otro';assert.throws(()=>logic.closedHistoryCsv(orphan),/incongruentes/);
+});
+
+test('Los IDs bigint de eventos deben ser texto decimal o entero seguro',()=>{let b=fakeBackup();b.events[0].id='90071992547409931234';assert.match(logic.closedHistoryCsv(b),/90071992547409931234/);b.events[0].id=Number.MAX_SAFE_INTEGER+10;assert.throws(()=>logic.closedHistoryCsv(b),/incongruentes/);});
