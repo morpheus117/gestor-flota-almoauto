@@ -40,3 +40,9 @@ else cat "$tmp/a" "$tmp/b"; echo 'La concurrencia no produjo exactamente un gana
 fi
 sql -c "select test.ok((select count(*)=1 from public.bookings where seller='Concurrencia'),'concurrencia: una sola reserva confirmada')"
 echo 'Regresiones PostgreSQL completadas.'
+
+sql -f sql/upgrade-v7-fleet-admin.sql
+sql -f tests/sql-v7-regression.sql
+sql -f sql/upgrade-v7-fleet-admin.sql
+sql -c "select test.ok((select count(*)=1 from private.history_purges),'reaplicar v7 conserva registro de purga')"
+echo 'Regresiones PostgreSQL v7 completadas.'
