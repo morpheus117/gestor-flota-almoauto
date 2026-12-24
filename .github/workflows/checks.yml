@@ -50,3 +50,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Probar instalación, actualización, permisos y concurrencia
         run: bash tests/sql-ci.sh
+
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Preparar Chromium con Playwright fijado
+        run: |
+          npm install --prefix "$RUNNER_TEMP/almoauto-browser" --no-save --no-package-lock playwright@1.56.1
+          "$RUNNER_TEMP/almoauto-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Aceptación post-login sintética a 1280 y 390 píxeles
+        run: |
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/almoauto-browser/node_modules/playwright/index.mjs"
+          node tests/browser-acceptance.mjs
