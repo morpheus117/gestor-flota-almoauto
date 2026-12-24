@@ -50,6 +50,64 @@ select test.ok((select count(*)=:nbook from public.bookings where status in ('ca
 with q as materialized(select public.prepare_closed_history_backup() as backup)
 select test.ok((backup->>'schema_version')::int=1 and backup ? 'backup_at' and backup->>'digest'=:'digest'
  and jsonb_array_length(backup->'bookings')=:nbook and jsonb_array_length(backup->'events')=:nevent
+ and not exists(select 1 from jsonb_array_elements(backup->'events') e where jsonb_typeof(e->'id')<>'string' or e->>'id' !~ '^[0-9]+
+ and not exists(select 1 from jsonb_array_elements(backup->'bookings') x where x->>'status'='confirmed')
+ and not exists(select 1 from jsonb_array_elements(backup->'events') e where not exists(
+   select 1 from jsonb_array_elements(backup->'bookings') b where b->>'id'=e->>'booking_id'))
+ and exists(select 1 from jsonb_array_elements(backup->'events') e where e->>'plate_snapshot'='TEST-2')
+ ,'respaldo completo y exclusivo de cerradas') from q;
+select test.fails(format($q$select public.purge_closed_history(%L,%s,%s,'borrar')$q$,:'digest',:nbook,:nevent),'Confirmación incorrecta');
+select test.fails(format($q$select public.purge_closed_history(%L,%s,%s,'BORRAR HISTÓRICO')$q$,:'digest',:nbook+1,:nevent),'cambió después');
+-- Stale digest with equal counts: synthetic modification of a closed row.
+reset role;
+update public.bookings set return_notes='Nota sintética modificada' where seller='Turno anterior';
+set role authenticated;
+select test.fails(format($q$select public.purge_closed_history(%L,%s,%s,'BORRAR HISTÓRICO')$q$,:'digest',:nbook,:nevent),'cambió después');
+select test.ok((select count(*)=:nbook from public.bookings where status in ('cancelled','completed')),'fallo stale no borra');
+-- Stale membership after new closed booking.
+with b as materialized(select public.prepare_closed_history_backup() as backup)
+select backup->>'digest' as digest, (backup->>'booking_count')::int as nbook, (backup->>'event_count')::int as nevent from b \gset
+select public.create_booking(:'extra_id'::uuid,'Cambio v7',now()+interval '1 hour',now()+interval '2 hours') as extra_booking \gset
+select public.cancel_booking(:'extra_booking'::uuid);
+select test.fails(format($q$select public.purge_closed_history(%L,%s,%s,'BORRAR HISTÓRICO')$q$,:'digest',:nbook,:nevent),'cambió después');
+reset role;
+
+-- Owner test helper for exact open-record preservation.
+create table test.v7_open_before as
+select (select md5(string_agg(to_jsonb(b)::text,',' order by b.id)) from public.bookings b where b.status='confirmed') as bookings,
+ (select md5(string_agg(to_jsonb(e)::text,',' order by e.id)) from public.booking_events e join public.bookings b on b.id=e.booking_id where b.status='confirmed') as events;
+set role authenticated;
+with b as materialized(select public.prepare_closed_history_backup() as backup)
+select backup->>'digest' as digest, (backup->>'booking_count')::int as nbook, (backup->>'event_count')::int as nevent from b \gset
+begin;
+select test.ok(public.purge_closed_history(:'digest',:nbook,:nevent,'BORRAR HISTÓRICO')=jsonb_build_object('deleted_bookings',:nbook,'deleted_events',:nevent),'purga transaccional');
+select test.ok((select count(*)=0 from public.bookings where status<>'confirmed'),'purga solo cerradas');
+rollback;
+select test.ok((select count(*)=:nbook from public.bookings where status<>'confirmed'),'rollback restaura histórico');
+select test.ok(public.purge_closed_history(:'digest',:nbook,:nevent,'BORRAR HISTÓRICO')=jsonb_build_object('deleted_bookings',:nbook,'deleted_events',:nevent),'purga exacta y confirmada');
+select test.ok((select count(*)=0 from public.bookings where status<>'confirmed'),'cerradas eliminadas');
+select test.fails(format($q$select public.purge_closed_history(%L,%s,%s,'BORRAR HISTÓRICO')$q$,:'digest',:nbook,:nevent),'cambió después');
+with b as materialized(select public.prepare_closed_history_backup() as backup)
+select backup->>'digest' as empty_digest from b \gset
+select test.fails(format($q$select public.purge_closed_history(%L,0,0,'BORRAR HISTÓRICO')$q$,:'empty_digest'),'No existe histórico cerrado');
+reset role;
+select test.ok((select bookings=(select md5(string_agg(to_jsonb(b)::text,',' order by b.id)) from public.bookings b where b.status='confirmed')
+ and events=(select md5(string_agg(to_jsonb(e)::text,',' order by e.id)) from public.booking_events e join public.bookings b on b.id=e.booking_id where b.status='confirmed') from test.v7_open_before),'reservas abiertas y eventos intactos');
+select test.ok((select count(*)=1 and bool_and(deleted_bookings=:nbook and deleted_events=:nevent) from private.history_purges),'registro mínimo de una purga, no del rollback');
+select test.ok((select count(*)=0 from public.booking_events e left join public.bookings b on b.id=e.booking_id where b.id is null),'sin eventos huérfanos');
+
+-- Explicit limit test, only ephemeral data; abort before any deletion.
+begin;
+insert into public.bookings(vehicle_id,seller,starts_at,ends_at,created_by,status,cancelled_at,cancelled_by)
+select v.id,'Límite sintético',now()-interval '2 hours',now()-interval '1 hour','00000000-0000-0000-0000-000000000001','cancelled',now(),'00000000-0000-0000-0000-000000000001'
+from public.vehicles v cross join generate_series(1,10001) where v.id=:'extra_id'::uuid;
+set role authenticated;
+select test.fails('select public.prepare_closed_history_backup()','tamaño seguro de respaldo');
+select test.ok((select count(*)=10001 from public.bookings where status='cancelled'),'respaldos excesivos no borran ni truncan');
+reset role;
+rollback;
+)
+ and exists(select 1 from jsonb_array_elements(backup->'events') e where e->>'id'='9007199254740993')
  and not exists(select 1 from jsonb_array_elements(backup->'bookings') x where x->>'status'='confirmed')
  and not exists(select 1 from jsonb_array_elements(backup->'events') e where not exists(
    select 1 from jsonb_array_elements(backup->'bookings') b where b->>'id'=e->>'booking_id'))

@@ -72,6 +72,7 @@ begin
 end $$;
 
 -- Internal helper: deterministic, consistent single-statement snapshot of closed records only.
+-- schema_version=1: event id is a decimal string to preserve bigint precision in JavaScript.
 -- Counts and byte limit fail explicitly instead of producing truncated or partial backups.
 create or replace function private.closed_history_payload()
 returns jsonb language plpgsql stable security invoker set search_path = '' as $$
@@ -87,7 +88,7 @@ begin
     'booking_count',(select count(*) from closed),
     'event_count',(select count(*) from related),
     'bookings',coalesce((select jsonb_agg(to_jsonb(b) order by b.id) from closed b),'[]'::jsonb),
-    'events',coalesce((select jsonb_agg(to_jsonb(e) order by e.id) from related e),'[]'::jsonb)
+    'events',coalesce((select jsonb_agg((to_jsonb(e)||jsonb_build_object('id',e.id::text)) order by e.id) from related e),'[]'::jsonb)
   ) into payload;
   booking_count := (payload->>'booking_count')::integer;
   event_count := (payload->>'event_count')::integer;

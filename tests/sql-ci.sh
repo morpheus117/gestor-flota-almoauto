@@ -71,6 +71,8 @@ poll_wait almoauto-manual-add Lock
 wait "$initial"; wait "$addition"
 sql -c "select test.ok((select count(*)=1 from public.vehicles where plate='TEST-RACE'),'alta manual serializada con importación')"
 
+# Force an event above Number.MAX_SAFE_INTEGER in the synthetic database.
+sql -c "select setval(pg_get_serial_sequence('public.booking_events','id'),9007199254740992,true)"
 # Cancel an open reservation in another transaction after preparing a backup;
 # purge must wait on the bookings lock and then fail stale, not delete new history.
 sql -q <<'SQL'
