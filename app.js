@@ -16,6 +16,7 @@ const HISTORY_PAGE_SIZE = 50;
 let refreshTimer = null;
 let loading = false;
 let loadPending = false;
+let loadWaiters = [];
 let fleetMarkupCache = null;
 let activeMarkupCache = null;
 let lastSync = null;
@@ -173,7 +174,7 @@ async function importVehicles() {
 
 async function loadData(silent = false) {
   if (!me) return;
-  if (loading) { loadPending=true; return; }
+  if (loading) { loadPending=true; return new Promise(resolve=>loadWaiters.push(resolve)); }
   const epoch = sessionEpoch;
   loading = true;
   try {
@@ -194,7 +195,14 @@ async function loadData(silent = false) {
     stale = true;
     render();
     if (!silent) showMessage('Error al actualizar: ' + errorText(error));
-  } finally { loading = false; if(loadPending && me){loadPending=false; await loadData(true);} }
+  } finally {
+    loading = false;
+    if(loadPending){
+      loadPending=false;
+      const waiters=loadWaiters;loadWaiters=[];
+      try{if(me) await loadData(true);}finally{waiters.forEach(resolve=>resolve());}
+    }
+  }
 }
 
 function render() {
@@ -210,20 +218,25 @@ function render() {
   $('importFleetBtn').disabled = !dataReady || stale || actionBusy;
   $('demoWarning').hidden = !vehicles.some(v => v.plate.startsWith('DEMO-'));
   // Avisos derivados de los datos y la hora: nunca activan ni cierran usos.
+  let overdue=0, awaiting=0, blocked=0;
   const alerts = confirmed.flatMap(b => {
     const vehicle = vehicles.find(v => v.id === b.vehicle_id);
     const plate = escapeHtml(vehicle?.plate || 'Furgoneta');
     const seller = escapeHtml(b.seller);
     const display = bookingDisplayState(b, confirmed, now);
-    if (display === 'en-uso' && new Date(b.ends_at) <= now)
-      return [`⚠ Devolución retrasada: ${plate}, ${seller}. Fin previsto: ${escapeHtml(formatMadrid(b.ends_at))}.`];
-    if (display === 'pendiente' && new Date(b.starts_at) <= now)
-      return [`⚠ Inicio pendiente de confirmación: ${plate}, ${seller}. Previsto: ${escapeHtml(formatMadrid(b.starts_at))}. Pulsa «Iniciar uso» si ya se entregó, o cancela la reserva.`];
-    if (display === 'bloqueada' && new Date(b.starts_at) <= now)
-      return [`⛔ Reserva bloqueada: ${plate}, ${seller}. Hay otra reserva anterior sin resolver o una entrega pendiente de devolución.`];
+    if (display === 'en-uso' && new Date(b.ends_at) <= now) {overdue++;
+      return [`⚠ Devolución retrasada: ${plate}, ${seller}. Fin previsto: ${escapeHtml(formatMadrid(b.ends_at))}.`];}
+    if (display === 'pendiente' && new Date(b.starts_at) <= now) {awaiting++;
+      return [`⚠ Inicio pendiente de confirmación: ${plate}, ${seller}. Previsto: ${escapeHtml(formatMadrid(b.starts_at))}. Pulsa «Iniciar uso» si ya se entregó, o cancela la reserva.`];}
+    if (display === 'bloqueada' && new Date(b.starts_at) <= now) {blocked++;
+      return [`⛔ Reserva bloqueada: ${plate}, ${seller}. Hay otra reserva anterior sin resolver o una entrega pendiente de devolución.`];}
     return [];
   });
   $('alertsPanel').hidden = alerts.length === 0;
+  $('attentionSummary').hidden=!dataReady;
+  $('overdueStat').textContent=overdue;
+  $('awaitingStat').textContent=awaiting;
+  $('blockedStat').textContent=blocked;
   $('alertsCount').textContent = String(alerts.length);
   $('alertsList').innerHTML = alerts.map(a => `<li>${a}</li>`).join('');
   $('setupFleet').hidden = !dataReady || stale || vehicles.length > 0;
@@ -310,7 +323,7 @@ async function loadHistory() {
     history = data || [];
     historyTotal = count || 0;
     renderHistory();
-  } catch (error) { if(request===historyRequest && epoch===sessionEpoch && me) showMessage('Error consultando el histórico: ' + errorText(error)); }
+  } catch (error) { if(request===historyRequest && epoch===sessionEpoch && me){$('historyRows').innerHTML='<tr><td colspan="7" class="empty">No se pudo consultar el histórico. Pulsa Buscar para reintentar.</td></tr>';$('historyCount').textContent='Consulta no verificada';$('historyPrevBtn').disabled=true;$('historyNextBtn').disabled=true;showMessage('Error consultando el histórico: '+errorText(error));} }
 }
 function renderHistory() {
   $('historyRows').innerHTML = history.map(b => {
@@ -437,12 +450,14 @@ $('bookingForm').addEventListener('submit', async e => {
     if (conflict) throw new Error(`CONFLICTO: ${conflict.seller} tiene una reserva de ${formatMadrid(conflict.starts_at)} a ${formatMadrid(conflict.ends_at)}.`);
   } catch (error) { formError(errorText(error)); return; }
 
+  const epoch=sessionEpoch;
   actionBusy=true; render();
   try {
     const { error } = await db.rpc('create_booking', {
       p_vehicle_id: vehicleId, p_seller: seller, p_starts_at: startsAt, p_ends_at: endsAt,
     });
     if (error) throw error;
+    if(epoch!==sessionEpoch || !me) return;
     formError('');
     $('seller').value = '';
     $('startsNow').checked = false;
@@ -450,11 +465,11 @@ $('bookingForm').addEventListener('submit', async e => {
     $('startsAt').required = true;
     defaultDates();
     await loadData(true);
+    if(epoch!==sessionEpoch || !me) return;
     showMessage('Reserva registrada, pero NO iniciada. Para entregar la furgoneta, pulsa «Iniciar uso» en la tabla de reservas.', 'success');
   } catch (error) {
-    formError(errorText(error));
-    await loadData(true);
-  } finally { actionBusy=false; if(me) render(); }
+    if(epoch===sessionEpoch && me){formError(errorText(error));await loadData(true);}
+  } finally { if(epoch===sessionEpoch){actionBusy=false;if(me) render();} }
 });
 
 $('activeRows').addEventListener('click', async e => {
@@ -476,6 +491,7 @@ $('activeRows').addEventListener('click', async e => {
     if (note === null) return;
     if (note.length > 1000) return showMessage('Las observaciones no pueden superar 1000 caracteres.');
   }
+  const epoch=sessionEpoch;
   actionBusy=true; render();
   try {
     const request = action === 'return'
@@ -485,12 +501,14 @@ $('activeRows').addEventListener('click', async e => {
         : db.rpc('cancel_booking', {p_booking_id: booking.id});
     const { error } = await request;
     if (error) throw error;
+    if(epoch!==sessionEpoch || !me) return;
     await loadData(true);
+    if(epoch!==sessionEpoch || !me) return;
     showMessage(action === 'return' ? 'Devolución física registrada con hora real (incluso anticipada).'
       : action === 'handover' ? 'Uso iniciado manualmente: entrega registrada con hora real.'
       : 'Reserva cancelada y conservada en histórico.', 'success');
-  } catch (error) { showMessage(errorText(error)); await loadData(true); }
-  finally { actionBusy=false; if(me) render(); }
+  } catch (error) { if(epoch===sessionEpoch && me){showMessage(errorText(error));await loadData(true);} }
+  finally { if(epoch===sessionEpoch){actionBusy=false;if(me) render();} }
 });
 
 $('historySearchBtn').addEventListener('click', applyHistoryFilters);

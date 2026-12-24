@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b2850" />
   <meta name="description" content="Control interno de reservas y devoluciones de furgonetas." />
   <title>Gestor de Flota · Almoauto</title>
-  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link rel="stylesheet" href="./styles.css?v=5.1" />
 </head>
 <body>
   <header class="topbar">
@@ -64,6 +64,7 @@
         <div class="stat"><span class="stat-label">En uso</span><strong id="inUseStat">—</strong></div>
       </section>
 
+      <section id="attentionSummary" class="attention-summary" aria-label="Atención operativa" hidden><div class="attention overdue"><strong id="overdueStat">0</strong><span>Devoluciones retrasadas</span></div><div class="attention pending"><strong id="awaitingStat">0</strong><span>Inicios pendientes</span></div><div class="attention blocked"><strong id="blockedStat">0</strong><span>Turnos bloqueados</span></div></section>
       <section id="alertsPanel" class="panel operation-alerts section-block" aria-labelledby="alertsTitle" aria-live="polite" hidden>
         <h2 id="alertsTitle">⚠ Avisos que requieren atención (<span id="alertsCount">0</span>)</h2>
         <ul id="alertsList" class="alerts-list"></ul>
@@ -148,6 +149,6 @@
     </div>
   </main>
   <footer class="wrap footer">Gestor de Flota Almoauto · Herramienta interna, no oficial de Ford Motor Company.</footer>
-  <script type="module" src="./app.js?v=5"></script>
+  <script type="module" src="./app.js?v=5.1"></script>
 </body>
 </html>

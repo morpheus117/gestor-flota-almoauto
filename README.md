@@ -367,3 +367,5 @@ manual en la aplicación conectada a Supabase.
 - Las filas de reservas se conservan si no cambia su contenido y se deshabilitan las acciones simultáneas. Se preserva la regla de inicio/devolución manual y la prohibición de nuevas reservas durante un uso confirmado.
 - El histórico usa filtros aplicados y orden estable; el CSV congela esos filtros al comenzar. Las consultas antiguas no pueden sobrescribir resultados más recientes. Se distinguen reservas, usos, retrasos y devoluciones.
 - Ajustes responsive y foco visible; no se modifica la base de datos ni los datos históricos.
+
+- v5.1: el resumen de atención diferencia retrasos de usos confirmados, inicios pendientes y turnos bloqueados; tras una escritura se espera una consulta posterior incluso si ya había otra en curso. Los resultados históricos fallidos dejan de mostrarse como vigentes.
